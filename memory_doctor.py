@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""memory-doctor: inspect and maintain file-based agent memory.
+"""musedoctor: inspect and maintain file-based agent memory.
+
+(Before 2.0.0 this tool was published as "memory-doctor".  The
+product was renamed; the on-disk formats were not -- see the note
+at PLAN_VERSION.)
 
 The tool has six narrow jobs:
   * check         -- compare configured files with byte budgets, report the
@@ -75,6 +79,26 @@ The tool has six narrow jobs:
                      delete it.  The explicit manual escape hatch
                      for locks that are never recovered automatically
                      (corrupt locks, locks from another host).
+  * report        -- write a single-file HTML diagnosis report (a
+                     compact widget face -- a meter and the
+                     [お任せクリア] / [詳細] buttons -- over a detail
+                     layer with a budget slider and the item table).
+                     The report changes nothing; the clear plan it
+                     can generate in the browser is a selection
+                     record, and the actual moves still run through
+                     overflow-plan and apply.
+
+Since 2.0.0, check also covers references written by hand, not only
+the tool's own moved-item references: Markdown links, [[wiki
+links]] and ~/ path mentions whose targets do not exist
+(BROKEN_LINK), index files whose listing and directory disagree
+(INDEX_DRIFT -- files the index never mentions, and index entries
+whose files are gone), detail files that nothing references
+(ORPHAN_FILE), and Claude Code memory directories
+(~/.claude/projects/<slug>/memory/), whose MEMORY.md is treated as
+an index of frontmatter notes and checked the same way.  These
+checks are governed by the "links" and "claude_code" configuration
+sections and never modify anything.
 
 Only Python's standard library is used.  check, stale and overflow-plan
 never modify source memory files.  apply, restore and repair are the
@@ -144,8 +168,16 @@ EXIT_PARTIAL_FAILURE = 4
 EXIT_CONFLICT = 5
 EXIT_INTEGRITY = 6
 
-PLAN_VERSION = 8  # memory-doctor 8.3; plan JSON format unchanged
-TOOL_VERSION = "1.2.0"
+PLAN_VERSION = 8  # plan JSON format unchanged since memory-doctor 1.0
+TOOL_VERSION = "2.0.0"
+# The on-disk formats keep the original "memory-doctor" name: plan
+# files, moves records, archive indexes, journals and the
+# memory-doctor-ref / memory-doctor-id / keep / allow markers all
+# carry strings that existing memory files and 1.x plans already
+# contain.  2.0.0 renamed the product (musedoctor), not the formats,
+# so a 1.x plan still applies and every existing reference still
+# verifies.  Only user-facing names (CLI, messages, the update
+# source) changed.
 
 # Update checking.  ``update-check`` is the ONLY command in this tool
 # that touches the network: it reads the latest GitHub release and
@@ -160,7 +192,7 @@ TOOL_VERSION = "1.2.0"
 # No other command fetches anything, and no command ever updates
 # silently: the default is "notify", and "auto" must be chosen
 # explicitly in the configuration.
-UPDATE_REPO = "yonetomo113/memory-doctor"
+UPDATE_REPO = "yonetomo113/musedoctor"
 LATEST_RELEASE_API_URL = (
     f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
 )
@@ -290,6 +322,53 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # only reports, "auto" downloads and installs after
         # verification and a backup.  Nothing updates silently.
         "mode": DEFAULT_UPDATE_MODE,
+    },
+    # Reference hygiene beyond the tool's own moved-item references
+    # (2.0.0).  These checks run only when a "links" section is
+    # present in the effective configuration (this default supplies
+    # one); each check can be turned off individually.  They are
+    # read-only and report-only: a broken hand-written link is a
+    # warning (BROKEN_LINK), never an integrity failure.
+    "links": {
+        # Markdown links, [[wiki links]] and ~/ path mentions in
+        # the memory file and the other configured files, resolved
+        # against the file that carries them.
+        "general_references": True,
+        # Index files (configured files named INDEX.md, plus any
+        # "index_files" below) compared with their own directory:
+        # files the index never mentions, and mentioned files that
+        # no longer exist.
+        "index_drift": True,
+        # Detail files in the overflow directory that no reference,
+        # no moves record and no mention in the memory file
+        # accounts for (the file-level counterpart of the ORPHAN
+        # block check).
+        "orphan_files": True,
+        # Extra index files to drift-check, beyond the configured
+        # files whose name is INDEX.md.
+        "index_files": [],
+    },
+    # The HTML diagnosis report (the `report` command).
+    "report": {
+        # The budget the report's meter and candidate ranking start
+        # from.  Independent of the per-file check budgets: the
+        # report answers "what would have to move at this budget",
+        # and the widget lets the reader change the number live.
+        "budget_bytes": 20000,
+        "output": "reports/musedoctor-report-{date}.html",
+    },
+    # Claude Code auto-memory directories (2.0.0).  Discovery runs
+    # only when a "claude_code" section is present in the effective
+    # configuration (this default supplies one).
+    "claude_code": {
+        # Project directories are scanned for */memory/MEMORY.md.
+        # A missing projects directory is silent (most Muse
+        # users have no Claude Code memory to check).
+        "projects_dir": "~/.claude/projects",
+        # Explicit memory directories to check in addition to (or
+        # instead of) discovery.  A configured directory that does
+        # not exist is reported MISSING.
+        "memory_dirs": [],
     },
 }
 
@@ -856,7 +935,7 @@ class FileLock:
                     self.recovered_stale = True
                     continue
                 raise AbortError(
-                    f"lock file exists: {self.path} (another memory-doctor "
+                    f"lock file exists: {self.path} (another musedoctor "
                     "process may be running; if you are sure none is, remove "
                     "the lock file manually)"
                 )
@@ -897,11 +976,16 @@ class CheckResult:
     path: str
     # OK, OVER, WARN, NOTICE, MISSING, BROKEN, NORMALIZED_ONLY,
     # LEGACY, LEGACY_AMBIGUOUS, ORPHAN, UNAPPLIED, DUPLICATE,
-    # REPAIR_JOURNAL
+    # REPAIR_JOURNAL, BROKEN_LINK, INDEX_DRIFT, ORPHAN_FILE
     status: str
     size_bytes: Optional[int]
     budget_bytes: int
     difference_bytes: Optional[int]
+    # Itemized findings behind the one-line result (which link is
+    # broken, which file the index never mentions, ...).  Empty for
+    # the classic size/integrity results; shown indented by
+    # print_check and carried in the JSON payload.
+    details: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1961,6 +2045,639 @@ def lookup_reference_block(
     return detail_blocks.get(item_id)
 
 
+# ------------------------------------------------------------------
+# Reference hygiene (2.0.0): hand-written references, index drift,
+# orphan detail files, and Claude Code memory directories.
+#
+# Everything in this section is read-only and report-only.  The
+# findings are warnings (BROKEN_LINK / INDEX_DRIFT / ORPHAN_FILE) or
+# advisories (NOTICE), never integrity failures: a hand-written
+# link rotting is a maintenance finding, not evidence that moved
+# memory was corrupted.  No semantic judgement is made -- a target
+# either exists on disk or it does not.
+# ------------------------------------------------------------------
+
+MD_LINK_RE = re.compile(
+    r"\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^\"']*[\"'])?\s*\)"
+)
+WIKI_LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:#[^\]]*)?\]\]")
+HOME_PATH_RE = re.compile(r"~/[A-Za-z0-9_\-./%]+")
+REL_PATH_RE = re.compile(r"(?<![\w/:\[(<])/?[\w.\-]+(?:/[\w.\-]+)+\.md")
+MD_FILENAME_RE = re.compile(r"[A-Za-z0-9_\-.]+\.md")
+
+
+@dataclass
+class LinkMention:
+    """One hand-written reference found in a Markdown file."""
+
+    source: Path
+    line: int
+    target: str
+    kind: str  # "markdown", "wiki", or "path" (a ~/... mention)
+    resolved: Optional[Path]
+
+
+def _section_settings(
+    config: dict[str, Any], key: str
+) -> Optional[dict[str, Any]]:
+    """The named configuration section, or None when absent.  A
+    present section that is not an object is a configuration error
+    (the same fail-closed rule update_mode applies)."""
+    section = config.get(key)
+    if section is None:
+        return None
+    if not isinstance(section, dict):
+        raise ValueError(f'configuration "{key}" must be an object')
+    return section
+
+
+def _bool_setting(
+    section: dict[str, Any], dotted: str, key: str, default: bool
+) -> bool:
+    value = section.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(
+            f'configuration "{dotted}" must be true or false; '
+            f"got {value!r}"
+        )
+    return value
+
+
+def links_settings(config: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The effective "links" settings, or None when the section is
+    absent (the reference-hygiene checks then do not run at all)."""
+    section = _section_settings(config, "links")
+    if section is None:
+        return None
+    index_files = section.get("index_files", [])
+    if not isinstance(index_files, list) or not all(
+        isinstance(entry, str) for entry in index_files
+    ):
+        raise ValueError(
+            'configuration "links.index_files" must be a list of '
+            "path strings"
+        )
+    return {
+        "general_references": _bool_setting(
+            section, "links.general_references", "general_references", True
+        ),
+        "index_drift": _bool_setting(
+            section, "links.index_drift", "index_drift", True
+        ),
+        "orphan_files": _bool_setting(
+            section, "links.orphan_files", "orphan_files", True
+        ),
+        "index_files": list(index_files),
+    }
+
+
+def resolve_link_target(
+    target: str,
+    kind: str,
+    source: Path,
+    wiki_names: dict[str, Path],
+) -> Optional[Path]:
+    """Where a hand-written reference points.  None means the
+    target is a pure in-page anchor and there is nothing to check."""
+    from urllib.parse import unquote
+
+    cleaned = target.split("#", 1)[0].split("?", 1)[0].strip()
+    if not cleaned:
+        return None
+    if "%" in cleaned:
+        cleaned = unquote(cleaned)
+    if kind == "wiki":
+        if cleaned in wiki_names:
+            return wiki_names[cleaned]
+        base = source.parent / cleaned
+        if base.suffix:
+            return base
+        return base.with_suffix(".md")
+    if cleaned.startswith("~"):
+        return Path(cleaned).expanduser()
+    path = Path(cleaned)
+    if path.is_absolute():
+        return path
+    return source.parent / path
+
+
+def extract_link_mentions(
+    text: str,
+    source: Path,
+    wiki_names: Optional[dict[str, Path]] = None,
+) -> list[LinkMention]:
+    """Markdown links, [[wiki links]] and ~/ path mentions in
+    ``text``, in file order, de-duplicated per (kind, target).
+
+    Lines inside fenced code blocks are skipped (they are examples,
+    not references).  Inline code spans are *not* skipped: a path
+    the author bothered to write down is a reference whether or not
+    it is backticked.  http(s), mailto and pure-anchor targets are
+    not local references and are dropped here."""
+    names = wiki_names or {}
+    lines = text.splitlines()
+    states, _open_after = fence_line_states(lines)
+    mentions: list[LinkMention] = []
+    seen: set[tuple[str, str]] = set()
+    for index, line in enumerate(lines):
+        if states[index]:
+            continue
+        found: list[tuple[str, str]] = []
+        claimed: list[tuple[int, int]] = []
+        for match in MD_LINK_RE.finditer(line):
+            found.append((match.group(1), "markdown"))
+            claimed.append(match.span())
+        for match in WIKI_LINK_RE.finditer(line):
+            found.append((match.group(1).strip(), "wiki"))
+            claimed.append(match.span())
+        # Plainly written paths count too, but not when they are
+        # part of a mention already collected above: a markdown
+        # link to ~/x.md is one reference, not two, and the
+        # relative-path pattern must not re-match the tail of a
+        # ~/ path as an absolute path.
+        for match in HOME_PATH_RE.finditer(line):
+            if any(
+                start < match.end() and match.start() < end
+                for start, end in claimed
+            ):
+                continue
+            found.append((match.group(0), "path"))
+            claimed.append(match.span())
+        for match in REL_PATH_RE.finditer(line):
+            if any(
+                start < match.end() and match.start() < end
+                for start, end in claimed
+            ):
+                continue
+            found.append((match.group(0), "path"))
+        for target, kind in found:
+            target = target.strip()
+            if kind == "path":
+                target = target.rstrip(".")
+            if not target or target.startswith(
+                ("http://", "https://", "mailto:", "#")
+            ):
+                continue
+            key = (kind, target)
+            if key in seen:
+                continue
+            seen.add(key)
+            mentions.append(
+                LinkMention(
+                    source=source,
+                    line=index + 1,
+                    target=target,
+                    kind=kind,
+                    resolved=resolve_link_target(
+                        target, kind, source, names
+                    ),
+                )
+            )
+    return mentions
+
+
+def broken_link_details(
+    text: str,
+    source: Path,
+    wiki_names: Optional[dict[str, Path]] = None,
+) -> list[str]:
+    """One detail line per hand-written reference in ``text`` whose
+    target does not exist."""
+    details = []
+    for mention in extract_link_mentions(text, source, wiki_names):
+        if mention.resolved is not None and not mention.resolved.exists():
+            details.append(
+                f"line {mention.line}: {mention.target} "
+                f"({mention.kind} link) -> {mention.resolved} "
+                "(missing)"
+            )
+    return details
+
+
+def index_drift_details(index_path: Path) -> list[str]:
+    """Drift between an index file (INDEX.md style) and its own
+    directory, as detail lines.
+
+    Two directions: sibling .md files the index never mentions,
+    and mentioned files that no longer exist.  A file counts as
+    mentioned when its name appears anywhere in the index text
+    (a bare mention is still a listing); the missing direction is
+    judged only on real link/path mentions, so prose that merely
+    talks about another file cannot invent a missing entry."""
+    text = read_text_exact(index_path, errors="replace")
+    mentioned_anywhere = set(MD_FILENAME_RE.findall(text))
+    mentioned_links: dict[str, Optional[Path]] = {}
+    for mention in extract_link_mentions(text, index_path):
+        name = (
+            mention.resolved.name
+            if mention.resolved is not None
+            else Path(mention.target).name
+        )
+        mentioned_links.setdefault(name, mention.resolved)
+    # A bullet line in an index is an entry by construction, so a
+    # bare filename on one is a checkable entry too (prose mentions
+    # are not: they only count for the "listed" direction above).
+    for line in text.splitlines():
+        if re.match(r"\s*[-*+]\s", line):
+            for name in MD_FILENAME_RE.findall(line):
+                mentioned_links.setdefault(name, None)
+    present = {
+        path.name
+        for path in index_path.parent.glob("*.md")
+        if path.is_file() and path.name != index_path.name
+    }
+    details = []
+    for name in sorted(present - mentioned_anywhere):
+        details.append(f"file not listed in the index: {name}")
+    for name in sorted(set(mentioned_links) - present):
+        resolved = mentioned_links[name]
+        if resolved is not None and resolved.exists():
+            continue  # a valid link to a file in another directory
+        details.append(f"index entry whose file is missing: {name}")
+    return details
+
+
+_FRONTMATTER_KEY_RE = re.compile(r"^([A-Za-z0-9_\-]+):\s*(.*?)\s*$")
+
+
+def parse_frontmatter(text: str) -> dict[str, str]:
+    """The flat scalar keys of a leading ``---`` frontmatter block.
+
+    Deliberately not a YAML parser: Claude Code note headers carry
+    flat keys (name / description / type), and reading those needs
+    nothing more.  Returns {} when there is no complete block."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    values: dict[str, str] = {}
+    for line in lines[1:]:
+        if line.strip() in ("---", "..."):
+            return values
+        match = _FRONTMATTER_KEY_RE.match(line)
+        if match:
+            values[match.group(1)] = (
+                match.group(2).strip().strip('"').strip("'")
+            )
+    return {}
+
+
+@dataclass
+class ClaudeCodeMemory:
+    """One Claude Code memory directory: its MEMORY.md index and
+    the note files beside it."""
+
+    directory: Path
+    index_path: Path
+    notes: list[Path]
+    names: dict[str, Path]  # frontmatter name (and file stem) -> note
+    unnamed_notes: list[Path]  # notes with no frontmatter name
+
+
+def scan_claude_code_memory(directory: Path) -> ClaudeCodeMemory:
+    index_path = directory / "MEMORY.md"
+    notes = sorted(
+        path
+        for path in directory.glob("*.md")
+        if path.is_file() and path.name != "MEMORY.md"
+    )
+    names: dict[str, Path] = {}
+    unnamed: list[Path] = []
+    for note in notes:
+        frontmatter = parse_frontmatter(
+            read_text_exact(note, errors="replace")
+        )
+        name = frontmatter.get("name", "").strip()
+        if name:
+            names.setdefault(name, note)
+        else:
+            unnamed.append(note)
+        names.setdefault(note.stem, note)
+    return ClaudeCodeMemory(
+        directory=directory,
+        index_path=index_path,
+        notes=notes,
+        names=names,
+        unnamed_notes=unnamed,
+    )
+
+
+def discover_claude_code_memories(
+    config: dict[str, Any], config_dir: Path
+) -> tuple[list[Path], list[Path]]:
+    """(memory directories to check, configured directories that do
+    not exist).  Discovery scans ``claude_code.projects_dir`` for
+    ``*/memory`` directories holding a MEMORY.md; a missing
+    projects directory is silent.  Explicit ``memory_dirs`` entries
+    are always returned (existing or not, so the caller can report
+    the missing ones)."""
+    section = _section_settings(config, "claude_code")
+    if section is None:
+        return [], []
+    found: list[Path] = []
+    missing: list[Path] = []
+    projects_value = section.get("projects_dir", "")
+    if projects_value:
+        projects_dir = resolve_path(str(projects_value), config_dir)
+        if projects_dir.is_dir():
+            for candidate in sorted(projects_dir.glob("*/memory")):
+                if (candidate / "MEMORY.md").is_file():
+                    found.append(candidate)
+    explicit = section.get("memory_dirs", [])
+    if not isinstance(explicit, list) or not all(
+        isinstance(entry, str) for entry in explicit
+    ):
+        raise ValueError(
+            'configuration "claude_code.memory_dirs" must be a list '
+            "of path strings"
+        )
+    for entry in explicit:
+        directory = resolve_path(entry, config_dir)
+        if directory.is_dir():
+            if directory not in found:
+                found.append(directory)
+        else:
+            missing.append(directory)
+    return found, missing
+
+
+def claude_code_check_results(
+    config: dict[str, Any], config_dir: Path
+) -> list[CheckResult]:
+    """Link, drift and frontmatter findings for every discovered
+    Claude Code memory directory.  The directory's MEMORY.md is an
+    index: notes it never links are drift, and its links that
+    resolve nowhere are drift the other way.  Links inside the
+    notes themselves are ordinary broken-link findings."""
+    results: list[CheckResult] = []
+    directories, missing = discover_claude_code_memories(
+        config, config_dir
+    )
+    for directory in missing:
+        results.append(
+            CheckResult(
+                "Claude Code memory directory",
+                str(directory),
+                "MISSING",
+                None,
+                0,
+                None,
+            )
+        )
+    for directory in directories:
+        label = f"Claude Code memory ({directory.parent.name})"
+        memory = scan_claude_code_memory(directory)
+        if not memory.index_path.is_file():
+            results.append(
+                CheckResult(
+                    label, str(memory.index_path), "MISSING", None, 0, None
+                )
+            )
+            continue
+        findings_before = len(results)
+        index_text = read_text_exact(
+            memory.index_path, errors="replace"
+        )
+        mentions = extract_link_mentions(
+            index_text, memory.index_path, memory.names
+        )
+        listed = {
+            mention.resolved.name
+            for mention in mentions
+            if mention.resolved is not None
+        }
+        drift: list[str] = []
+        for note in memory.notes:
+            if note.name not in listed:
+                drift.append(
+                    f"note not listed in MEMORY.md: {note.name}"
+                )
+        for mention in mentions:
+            if (
+                mention.resolved is not None
+                and not mention.resolved.exists()
+            ):
+                drift.append(
+                    f"MEMORY.md line {mention.line}: link target "
+                    f"is missing: {mention.target}"
+                )
+        if drift:
+            results.append(
+                CheckResult(
+                    f"{label} index drift ({len(drift)})",
+                    str(memory.index_path),
+                    "INDEX_DRIFT",
+                    None,
+                    0,
+                    None,
+                    details=drift,
+                )
+            )
+        note_broken: list[str] = []
+        for note in memory.notes:
+            note_text = read_text_exact(note, errors="replace")
+            for detail in broken_link_details(
+                note_text, note, memory.names
+            ):
+                note_broken.append(f"{note.name}: {detail}")
+        if note_broken:
+            results.append(
+                CheckResult(
+                    f"{label} broken note links "
+                    f"({len(note_broken)})",
+                    str(directory),
+                    "BROKEN_LINK",
+                    None,
+                    0,
+                    None,
+                    details=note_broken,
+                )
+            )
+        if memory.unnamed_notes:
+            results.append(
+                CheckResult(
+                    f"{label} notes without a frontmatter name "
+                    f"({len(memory.unnamed_notes)})",
+                    str(directory),
+                    "NOTICE",
+                    None,
+                    0,
+                    None,
+                    details=[
+                        f"{note.name}: no frontmatter 'name'"
+                        for note in memory.unnamed_notes
+                    ],
+                )
+            )
+        if len(results) == findings_before:
+            results.append(
+                CheckResult(
+                    f"{label} ({len(memory.notes)} notes)",
+                    str(memory.index_path),
+                    "OK",
+                    None,
+                    0,
+                    None,
+                )
+            )
+    return results
+
+
+def run_reference_checks(
+    config: dict[str, Any],
+    config_dir: Path,
+    memory_path: Path,
+    memory_text: Optional[str],
+    detail_files: list[Path],
+    blocks_by_file: dict[Path, set[str]],
+    recorded_ids: set[str],
+    referenced_ids: set[str],
+) -> list[CheckResult]:
+    """The 2.0.0 reference-hygiene findings: hand-written broken
+    links and index drift in the configured files, orphan detail
+    files, and the Claude Code directory checks.  Read-only."""
+    results: list[CheckResult] = []
+    settings = links_settings(config)
+    if settings is not None:
+        if settings["general_references"]:
+            sources: list[Path] = []
+            if memory_path.is_file():
+                sources.append(memory_path)
+            for entry in config.get("files", []):
+                path = resolve_path(entry["path"], config_dir)
+                if (
+                    path.is_file()
+                    and path != memory_path
+                    and path.name.lower() != "index.md"
+                ):
+                    sources.append(path)
+            for source in sources:
+                text = read_text_exact(source, errors="replace")
+                details = broken_link_details(text, source)
+                if details:
+                    results.append(
+                        CheckResult(
+                            f"broken references in {source.name} "
+                            f"({len(details)})",
+                            str(source),
+                            "BROKEN_LINK",
+                            None,
+                            0,
+                            None,
+                            details=details,
+                        )
+                    )
+        if settings["index_drift"]:
+            index_paths: list[Path] = []
+            for entry in config.get("files", []):
+                path = resolve_path(entry["path"], config_dir)
+                if path.name.lower() == "index.md" and path.is_file():
+                    index_paths.append(path)
+            for entry in settings["index_files"]:
+                path = resolve_path(entry, config_dir)
+                if path.is_file() and path not in index_paths:
+                    index_paths.append(path)
+            for index_path in index_paths:
+                details = index_drift_details(index_path)
+                if details:
+                    results.append(
+                        CheckResult(
+                            f"index drift in {index_path.name} "
+                            f"({len(details)})",
+                            str(index_path),
+                            "INDEX_DRIFT",
+                            None,
+                            0,
+                            None,
+                            details=details,
+                        )
+                    )
+        if settings["orphan_files"] and memory_text is not None:
+            orphan_blocks, unreferenced = classify_detail_files(
+                detail_files,
+                blocks_by_file,
+                recorded_ids,
+                referenced_ids,
+                memory_text,
+            )
+            if orphan_blocks:
+                results.append(
+                    CheckResult(
+                        f"orphaned detail files "
+                        f"({len(orphan_blocks)})",
+                        str(orphan_blocks[0].parent),
+                        "ORPHAN_FILE",
+                        None,
+                        0,
+                        None,
+                        details=[str(path) for path in orphan_blocks],
+                    )
+                )
+            if unreferenced:
+                results.append(
+                    CheckResult(
+                        f"unreferenced detail files "
+                        f"({len(unreferenced)})",
+                        str(unreferenced[0].parent),
+                        "NOTICE",
+                        None,
+                        0,
+                        None,
+                        details=[str(path) for path in unreferenced],
+                    )
+                )
+    results.extend(claude_code_check_results(config, config_dir))
+    return results
+
+
+def classify_detail_files(
+    detail_files: list[Path],
+    blocks_by_file: dict[Path, set[str]],
+    recorded_ids: set[str],
+    referenced_ids: set[str],
+    memory_text: str,
+) -> tuple[list[Path], list[Path]]:
+    """Split detail files into (orphaned block files, unreferenced
+    plain files).
+
+    A file holding detail blocks is orphaned when none of its
+    blocks is referenced from the memory file or covered by a
+    moves record, and the memory file does not name it either --
+    the 1.x orphan rule, unchanged.  A file without blocks (a
+    hand-maintained detail or snapshot file) is only reported, at
+    notice level, when its name appears neither in the memory
+    file nor in any other detail file: hand-maintained files are
+    often reached by directory convention, so the weaker signal
+    gets the weaker tier."""
+    accounted = recorded_ids | referenced_ids
+    orphan_blocks: list[Path] = []
+    unreferenced: list[Path] = []
+    texts: dict[Path, str] = {}
+    for path in detail_files:
+        blocks = blocks_by_file.get(path, set())
+        if blocks:
+            if (
+                not (blocks & accounted)
+                and path.name not in memory_text
+            ):
+                orphan_blocks.append(path)
+            continue
+        if path.name in memory_text:
+            continue
+        if not texts:
+            texts = {
+                other: read_text_exact(other, errors="replace")
+                for other in detail_files
+            }
+        if any(
+            path.name in text
+            for other, text in texts.items()
+            if other != path
+        ):
+            continue
+        unreferenced.append(path)
+    return orphan_blocks, unreferenced
+
+
 def run_check(config: dict[str, Any], config_dir: Path) -> list[CheckResult]:
     results: list[CheckResult] = []
 
@@ -2054,15 +2771,24 @@ def run_check(config: dict[str, Any], config_dir: Path) -> list[CheckResult]:
     #    apply are reported separately; a block whose full text also
     #    still sits in the memory file is a duplicate (kept in both
     #    places)
+    # Filled in by the integrity scan below and reused by the
+    # reference-hygiene checks (orphan detail files need to know
+    # which blocks any reference or moves record accounts for).
+    memory_text: Optional[str] = None
+    recorded_ids: set[str] = set()
+    referenced_ids: set[str] = set()
+    blocks_by_file: dict[Path, set[str]] = {}
     if memory_path.is_file():
         memory_text = read_text_exact(memory_path)
         references = parse_references(memory_text)
+        referenced_ids = set(references)
 
         detail_blocks: dict[str, str] = {}
         for detail_file in detail_files:
             parsed = parse_detail_blocks(
                 read_text_exact(detail_file, errors="replace")
             )
+            blocks_by_file[detail_file] = set(parsed)
             for item_id, block_text in parsed.items():
                 detail_blocks.setdefault(item_id, block_text)
 
@@ -2075,7 +2801,6 @@ def run_check(config: dict[str, Any], config_dir: Path) -> list[CheckResult]:
             sidecar_dirs.append(configured_backup_dir)
         sidecars = collect_sidecars(sidecar_dirs)
         memory_hash = sha256_hex(memory_text.encode("utf-8"))
-        recorded_ids: set[str] = set()
         pending_ids: set[str] = set()
         for data in sidecars:
             ids = sidecar_item_ids(data)
@@ -2287,6 +3012,18 @@ def run_check(config: dict[str, Any], config_dir: Path) -> list[CheckResult]:
                     None,
                 )
             )
+    results.extend(
+        run_reference_checks(
+            config,
+            config_dir,
+            memory_path,
+            memory_text,
+            detail_files,
+            blocks_by_file,
+            recorded_ids,
+            referenced_ids,
+        )
+    )
     return results
 
 
@@ -3639,7 +4376,7 @@ def run_apply(
     except json.JSONDecodeError as exc:
         raise ValueError(f"plan file is not valid JSON: {plan_path}: {exc}")
     if not isinstance(plan, dict) or plan.get("tool") != "memory-doctor":
-        raise ValueError(f"not a memory-doctor plan file: {plan_path}")
+        raise ValueError(f"not a musedoctor plan file: {plan_path}")
     if plan.get("plan_version") != PLAN_VERSION:
         raise AbortError(
             f"plan version {plan.get('plan_version')!r} is not supported "
@@ -4623,7 +5360,7 @@ def load_repair_plan(
         or document.get("tool") != "memory-doctor"
         or document.get("kind") != "repair-plan"
     ):
-        raise AbortError(f"not a memory-doctor repair plan: {plan_path}")
+        raise AbortError(f"not a musedoctor repair plan: {plan_path}")
     if document.get("version") != PLAN_VERSION:
         raise AbortError(
             f"repair plan version {document.get('version')!r} is not "
@@ -7294,7 +8031,7 @@ def _unlock_refusal(parsed: Optional[dict[str, Any]]) -> Optional[str]:
 
 
 def print_check(results: list[CheckResult]) -> None:
-    print(f"Memory Doctor — check (memory-doctor {TOOL_VERSION})")
+    print(f"Muse Doctor — check (musedoctor {TOOL_VERSION})")
     for result in results:
         if result.status == "MISSING":
             print(f"{result.status:9} {result.name}: {result.path} (missing)")
@@ -7306,6 +8043,8 @@ def print_check(results: list[CheckResult]) -> None:
                 f"(budget {result.budget_bytes}, difference "
                 f"{result.difference_bytes:+d}) — {result.path}"
             )
+        for detail in result.details:
+            print(f"    - {detail}")
     flagged = sum(1 for result in results if result.status != "OK")
     print(f"Summary: {len(results)} checked, {flagged} flagged")
 
@@ -7313,7 +8052,7 @@ def print_check(results: list[CheckResult]) -> None:
 def print_stale(
     candidates: list[StaleCandidate], warnings: list[str]
 ) -> None:
-    print("Memory Doctor — stale candidates")
+    print("Muse Doctor — stale candidates")
     for warning in warnings:
         print(f"Warning: {warning}")
     if not candidates:
@@ -7331,7 +8070,7 @@ def print_stale(
 
 
 def print_apply(report: ApplyReport) -> None:
-    print(f"Memory Doctor — apply (status: {report.status})")
+    print(f"Muse Doctor — apply (status: {report.status})")
     if report.status == "nothing_to_do":
         print(
             f"Within budget ({report.size_before} / {report.budget} bytes); "
@@ -7369,7 +8108,7 @@ def print_apply(report: ApplyReport) -> None:
 
 
 def print_restore(report: RestoreReport) -> None:
-    print("Memory Doctor — restore")
+    print("Muse Doctor — restore")
     if report.status == "dry-run":
         print("Dry run: nothing was written.")
     for warning in report.warnings:
@@ -7429,7 +8168,7 @@ def print_restore(report: RestoreReport) -> None:
 
 
 def print_repair(report: RepairReport) -> None:
-    print(f"Memory Doctor — repair (status: {report.status})")
+    print(f"Muse Doctor — repair (status: {report.status})")
     if report.status == "dry-run":
         print("Dry run: nothing was written.")
     if report.status == "nothing_to_do":
@@ -7572,6 +8311,483 @@ def parse_today(value: Optional[str]) -> date:
 
 
 # ---------------------------------------------------------------------
+# report: the single-file HTML diagnosis report (2.0.0).
+#
+# The report is a document, not an operation: it reads the memory
+# file and writes one self-contained HTML file (no external assets,
+# no network).  Its face is a widget -- a meter, the byte counts,
+# and two buttons ([お任せクリア] and [詳細]) -- over a detail layer
+# with the budget slider and the full item table.  The candidate
+# ranking in the widget mirrors the Python-side computation in
+# widget_candidates(): keep priority is "locked (never movable)
+# first, then newest, then smallest", and whatever does not fit
+# the budget becomes a move candidate, ranked oldest first and
+# pre-checked.  The clear plan the buttons generate is a record of
+# the reader's selection (item IDs included); it is NOT an apply
+# plan.  The actual moves still run through overflow-plan ->
+# apply, with their reviewed plan and digest checks.
+
+REPORT_DEFAULT_BUDGET = 20000
+
+
+def report_budget(
+    config: dict[str, Any], override: Optional[int]
+) -> int:
+    """The report's starting budget: the --budget override, else
+    report.budget_bytes, else REPORT_DEFAULT_BUDGET.  Deliberately
+    independent of the per-file check budgets (see DEFAULT_CONFIG)."""
+    if override is not None:
+        budget = override
+    else:
+        section = _section_settings(config, "report") or {}
+        budget = section.get("budget_bytes", REPORT_DEFAULT_BUDGET)
+    if not isinstance(budget, int) or isinstance(budget, bool) or budget <= 0:
+        raise ValueError(
+            f"the report budget must be a positive integer; "
+            f"got {budget!r}"
+        )
+    return budget
+
+
+def widget_candidates(
+    items: list[dict[str, Any]], budget: int
+) -> list[dict[str, Any]]:
+    """The items that do not fit ``budget``, in candidate order.
+
+    Keep priority: locked items first, then the newest latest-date
+    (dateless items count as standing facts, i.e. newest), then the
+    smallest.  Candidates are ranked oldest first (largest first
+    within one date).  Each returned item dict gains "rank"."""
+    order = list(range(len(items)))
+    order.sort(key=lambda i: items[i]["bytes"])
+    order.sort(
+        key=lambda i: items[i]["latest"] or "9999-12-31", reverse=True
+    )
+    order.sort(key=lambda i: 0 if items[i]["locked"] else 1)
+    used = 0
+    keep: set[int] = set()
+    for i in order:
+        if used + items[i]["bytes"] <= budget:
+            keep.add(i)
+            used += items[i]["bytes"]
+    candidate_idx = [
+        i
+        for i in range(len(items))
+        if i not in keep and not items[i]["locked"]
+    ]
+    candidate_idx.sort(key=lambda i: -items[i]["bytes"])
+    candidate_idx.sort(
+        key=lambda i: items[i]["latest"] or "9999-12-31"
+    )
+    ranked = []
+    for rank, i in enumerate(candidate_idx, start=1):
+        entry = dict(items[i])
+        entry["rank"] = rank
+        ranked.append(entry)
+    return ranked
+
+
+def build_report_data(
+    config: dict[str, Any],
+    config_dir: Path,
+    budget_override: Optional[int],
+    today: date,
+) -> dict[str, Any]:
+    """Everything the HTML report shows, computed from the current
+    memory file.  Read-only."""
+    memory_path = resolve_path(config["memory_file"], config_dir)
+    if not memory_path.is_file():
+        raise FileNotFoundError(f"memory file not found: {memory_path}")
+    text = read_text_exact(memory_path)
+    budget = report_budget(config, budget_override)
+
+    ctx = protection_context(config)
+    item_rows: list[dict[str, Any]] = []
+    for item in all_items(parse_sections(text)):
+        dates = extract_dates(item.text)
+        reason = exclusion_reason(item, ctx)
+        first_line = item.text.splitlines()[0] if item.text else ""
+        preview = re.sub(
+            r"^(?:[-*+]\s+|\d+[.)]\s+)", "", first_line
+        ).strip()
+        if len(preview) > 80:
+            preview = preview[:79] + "…"
+        item_rows.append(
+            {
+                "item_id": item.item_id,
+                "section": item.section,
+                "title": item.title,
+                "preview": preview,
+                "bytes": item.byte_length,
+                "latest": max(dates).isoformat() if dates else None,
+                "locked": reason is not None,
+                "lock_reason": reason or "",
+            }
+        )
+
+    mentions = extract_link_mentions(text, memory_path)
+    dead_refs = [
+        f"{m.target} ({m.kind} link)"
+        for m in mentions
+        if m.resolved is not None and not m.resolved.exists()
+    ]
+    alive_refs = sum(
+        1
+        for m in mentions
+        if m.resolved is not None and m.resolved.exists()
+    )
+
+    detail_files: list[Path] = []
+    orphan_names: list[str] = []
+    overflow_value = config.get("overflow_directory")
+    if overflow_value:
+        overflow_dir = resolve_path(overflow_value, config_dir)
+        scan_backup_dir = effective_backup_dir(
+            config, config_dir, memory_path
+        )
+        detail_files = detail_file_paths(overflow_dir, scan_backup_dir)
+        references = parse_references(text)
+        sidecar_dirs = [memory_path.parent]
+        configured_backup = backup_directory(config, config_dir)
+        if configured_backup is not None:
+            sidecar_dirs.append(configured_backup)
+        recorded: set[str] = set()
+        for data in collect_sidecars(sidecar_dirs):
+            recorded |= sidecar_item_ids(data)
+        blocks_by_file = {
+            path: set(
+                parse_detail_blocks(
+                    read_text_exact(path, errors="replace")
+                )
+            )
+            for path in detail_files
+        }
+        orphan_blocks, unreferenced = classify_detail_files(
+            detail_files,
+            blocks_by_file,
+            recorded,
+            set(references),
+            text,
+        )
+        orphan_names = [
+            path.name for path in orphan_blocks + unreferenced
+        ]
+
+    daily_logs = 0
+    daily = config.get("daily_logs", {})
+    if daily.get("directory"):
+        directory = resolve_path(daily["directory"], config_dir)
+        if directory.is_dir():
+            daily_logs = len(
+                list(directory.glob(str(daily.get("glob", "*.md"))))
+            )
+
+    candidates = widget_candidates(item_rows, budget)
+    return {
+        "tool": "musedoctor",
+        "tool_version": TOOL_VERSION,
+        "generated": today.isoformat(),
+        "target": str(memory_path),
+        "total_bytes": byte_len(text),
+        "default_budget": budget,
+        "items": item_rows,
+        "candidate_count": len(candidates),
+        "candidate_bytes": sum(c["bytes"] for c in candidates),
+        "dead_refs": dead_refs,
+        "alive_refs": alive_refs,
+        "detail_count": len(detail_files),
+        "daily_logs": daily_logs,
+        "orphan_count": len(orphan_names),
+        "orphans": orphan_names[:20],
+    }
+
+
+def render_report_html(data: dict[str, Any]) -> str:
+    """The report as one self-contained HTML document.  The data is
+    embedded as JSON; "</" is escaped so memory text containing a
+    closing tag cannot break out of the script element."""
+    payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    return REPORT_HTML_TEMPLATE.replace("/*__DATA__*/", payload)
+
+
+def build_report(
+    config: dict[str, Any],
+    config_dir: Path,
+    budget_override: Optional[int],
+    today: date,
+) -> tuple[str, dict[str, Any]]:
+    data = build_report_data(config, config_dir, budget_override, today)
+    return render_report_html(data), data
+
+
+def report_output_path(
+    config: dict[str, Any], config_dir: Path, today: date
+) -> Path:
+    section = _section_settings(config, "report") or {}
+    template = str(
+        section.get(
+            "output", "reports/musedoctor-report-{date}.html"
+        )
+    )
+    return resolve_path(template.format(date=today.isoformat()), config_dir)
+
+
+REPORT_HTML_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>musedoctor 診断書</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 0; padding: 16px; line-height: 1.5;
+         display: flex; flex-direction: column; align-items: center; }
+  /* --- widget face --- */
+  .face { width: 340px; max-width: 92vw; border-radius: 24px; padding: 18px 18px 14px;
+          background: #111; color: #f2f2f2; box-shadow: 0 4px 18px #0005; }
+  @media (prefers-color-scheme: light) { .face { background: #16181d; } }
+  .face .title { font-size: 14px; font-weight: 700; letter-spacing: .02em; }
+  .face .gaugeWrap { display: flex; align-items: center; gap: 14px; margin: 10px 0 4px; }
+  .face .nums { flex: 1; }
+  .face .big { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .face .lbl { font-size: 12px; opacity: .75; }
+  .face .cand { margin-top: 6px; font-size: 13px; }
+  .face .btns { display: flex; gap: 10px; margin-top: 14px; }
+  .face button { flex: 1; font-size: 15px; font-weight: 700; padding: 11px 0; border-radius: 12px; border: 0; cursor: pointer; }
+  #omakaseBtn { background: #2e9e5b; color: #fff; }
+  #omakaseBtn:disabled { background: #555; color: #ccc; cursor: default; }
+  #detailBtn { background: #2c2f36; color: #f2f2f2; border: 1px solid #ffffff30; }
+  .face .note { font-size: 11px; opacity: .6; margin-top: 10px; }
+  /* --- detail layer --- */
+  .detail { width: 720px; max-width: 94vw; margin-top: 18px; }
+  .card { border: 1px solid #8884; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  .sub { opacity: .7; font-size: 13px; }
+  .bar { height: 12px; border-radius: 6px; background: #8883; overflow: hidden; margin: 8px 0; }
+  .bar > div { height: 100%; background: #2e9e5b; }
+  .bar.over > div { background: #d64545; }
+  .row { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; border-top: 1px solid #8883; font-size: 13px; }
+  .row .pv { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .sec { opacity: .6; font-size: 11px; white-space: nowrap; }
+  .row .sz { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .cand { background: #d6454518; }
+  input[type=range] { width: 100%; }
+  button.act { font-size: 14px; padding: 9px 16px; border-radius: 10px; border: 0; background: #d64545; color: #fff; cursor: pointer; }
+  button.sub2 { font-size: 14px; padding: 9px 16px; border-radius: 10px; border: 0; background: #5558; color: inherit; cursor: pointer; }
+  pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; background: #8882; padding: 10px; border-radius: 8px; }
+  .stat { display: flex; gap: 20px; flex-wrap: wrap; }
+  .stat div b { display: block; font-size: 18px; }
+</style>
+</head>
+<body>
+
+<!-- ===== widget face ===== -->
+<div class="face">
+  <div class="title">musedoctor 診断書 <span style="opacity:.6;font-weight:400" id="faceMeta"></span></div>
+  <div class="gaugeWrap">
+    <svg width="104" height="104" viewBox="0 0 104 104">
+      <circle cx="52" cy="52" r="44" fill="none" stroke="#ffffff26" stroke-width="10"/>
+      <circle id="gauge" cx="52" cy="52" r="44" fill="none" stroke="#2e9e5b" stroke-width="10"
+              stroke-linecap="round" transform="rotate(-90 52 52)"
+              stroke-dasharray="276.5" stroke-dashoffset="276.5"/>
+      <text id="gaugePct" x="52" y="58" text-anchor="middle" font-size="20" font-weight="800" fill="#f2f2f2">0%</text>
+    </svg>
+    <div class="nums">
+      <div class="lbl">メモリ使用量</div>
+      <div class="big" id="faceTotal">-</div>
+      <div class="lbl">上限 <span id="faceBudget">-</span> バイト</div>
+      <div class="cand" id="faceCand">候補 0 件</div>
+    </div>
+  </div>
+  <div class="btns">
+    <button id="omakaseBtn">お任せクリア</button>
+    <button id="detailBtn">詳細</button>
+  </div>
+  <div class="note" id="faceNote"></div>
+  <div id="facePlan"></div>
+</div>
+
+<!-- ===== detail layer ===== -->
+<div class="detail" id="detailLayer" hidden>
+  <div class="card">
+    <h2>上限（予算）の調整</h2>
+    <div class="bar" id="bar"><div id="barFill"></div></div>
+    <label>上限を変えてみる（バイト）<br>
+      <input type="range" id="budget" min="3000" max="40000" step="500">
+    </label>
+    <div><input type="number" id="budgetNum" step="500" style="width:110px"> バイト
+    <span class="sub">数字を変えると、移す候補がその場で変わります。</span></div>
+  </div>
+
+  <div class="card">
+    <h2>項目一覧（残す優先度は「中核のルール → 新しい順」。上限に収まらない分が古い順に候補になり、既定でチェックが入ります）</h2>
+    <div id="items"></div>
+    <p style="margin-top:12px">
+      <button class="act" id="clearBtn">選択した項目のクリア計画を作る</button>
+      <button class="sub2" id="autoBtn">おまかせ（推奨どおりに戻す）</button>
+    </p>
+    <div id="planOut"></div>
+  </div>
+
+  <div class="card">
+    <h2>その他の所見</h2>
+    <div class="stat">
+      <div>参照切れ<b id="deadStat"></b></div>
+      <div>詳細ファイル<b id="detailStat"></b></div>
+      <div>日次ログ<b id="dailyStat"></b></div>
+      <div>どこからも参照されていない詳細ファイル<b id="orphanStat"></b></div>
+    </div>
+    <div id="deadList" class="sub"></div>
+    <div id="orphanList" class="sub"></div>
+  </div>
+</div>
+
+<script>
+const DATA = /*__DATA__*/;
+const yen = n => n.toLocaleString("ja-JP");
+let budget = DATA.default_budget;
+const selected = new Set();
+const CIRC = 276.5;
+
+function simulate() {
+  const order = DATA.items.map((it, i) => i).sort((a, b) => {
+    const A = DATA.items[a], B = DATA.items[b];
+    if (A.locked !== B.locked) return A.locked ? -1 : 1;
+    const da = A.latest || "9999-12-31", db = B.latest || "9999-12-31";
+    if (da !== db) return da < db ? 1 : -1;
+    return A.bytes - B.bytes;
+  });
+  let used = 0;
+  const keep = new Set();
+  for (const i of order) {
+    if (used + DATA.items[i].bytes <= budget) { keep.add(i); used += DATA.items[i].bytes; }
+  }
+  const candIdx = DATA.items.map((it, i) => i)
+    .filter(i => !keep.has(i) && !DATA.items[i].locked)
+    .sort((a, b) => {
+      const A = DATA.items[a], B = DATA.items[b];
+      const da = A.latest || "9999-12-31", db = B.latest || "9999-12-31";
+      if (da !== db) return da < db ? -1 : 1;
+      return B.bytes - A.bytes;
+    });
+  DATA.items.forEach(it => { it._cand = false; it._rank = 0; });
+  candIdx.forEach((idx, r) => { DATA.items[idx]._cand = true; DATA.items[idx]._rank = r + 1; });
+  return candIdx.map(i => DATA.items[i]);
+}
+function applyDefaultSelection() {
+  simulate();
+  selected.clear();
+  DATA.items.forEach((it, i) => { if (it._cand) selected.add(i); });
+}
+function makePlan(indices) {
+  const chosen = indices.sort((a, b) => a - b).map(i => DATA.items[i]);
+  return {
+    tool: "musedoctor",
+    kind: "widget-clear-plan",
+    tool_version: DATA.tool_version,
+    generated: DATA.generated,
+    target: DATA.target,
+    action: "move_overflow_items_to_detail_file",
+    budget_bytes: budget,
+    item_count: chosen.length,
+    total_bytes: chosen.reduce((a, c) => a + c.bytes, 0),
+    items: chosen.map(c => ({ item_id: c.item_id, section: c.section, title: c.title, preview: c.preview, bytes: c.bytes, latest: c.latest, rank: c._rank })),
+    note: "この計画は未実行です。実際の移動は musedoctor overflow-plan で計画を作成し、musedoctor apply で実行します。このファイルはウィジェットでの選択の記録です。"
+  };
+}
+function showPlan(plan, mountId) {
+  const out = document.getElementById(mountId);
+  out.innerHTML = "";
+  const pre = document.createElement("pre");
+  pre.textContent = JSON.stringify(plan, null, 2);
+  const dl = document.createElement("button");
+  dl.className = "sub2"; dl.textContent = "計画ファイルをダウンロード";
+  dl.onclick = () => {
+    const blob = new Blob([JSON.stringify(plan, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "musedoctor_plan.json"; a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  out.append(pre, dl);
+}
+function render() {
+  const cands = simulate();
+  const pct = Math.round(DATA.total_bytes / budget * 100);
+  /* face */
+  document.getElementById("faceMeta").textContent = "musedoctor " + DATA.tool_version + " / " + DATA.generated;
+  document.getElementById("faceNote").textContent = "対象: " + DATA.target + "（このレポートはファイルを変更しません）";
+  document.getElementById("faceTotal").textContent = yen(DATA.total_bytes) + " バイト";
+  document.getElementById("faceBudget").textContent = yen(budget);
+  document.getElementById("gaugePct").textContent = pct + "%";
+  const g = document.getElementById("gauge");
+  g.style.stroke = pct > 100 ? "#d64545" : "#2e9e5b";
+  g.style.strokeDashoffset = CIRC * (1 - Math.min(100, pct) / 100);
+  const candBytes = cands.reduce((a, c) => a + c.bytes, 0);
+  document.getElementById("faceCand").innerHTML = cands.length
+    ? "移す候補 <b>" + cands.length + " 件</b> / " + yen(candBytes) + " バイト"
+    : "移す候補はありません";
+  document.getElementById("omakaseBtn").disabled = !cands.length;
+  /* detail */
+  document.getElementById("barFill").style.width = Math.min(100, pct) + "%";
+  document.getElementById("bar").classList.toggle("over", DATA.total_bytes > budget);
+  const slider = document.getElementById("budget");
+  slider.max = Math.max(40000, DATA.default_budget);
+  slider.value = budget;
+  document.getElementById("budgetNum").value = budget;
+  const box = document.getElementById("items");
+  box.innerHTML = "";
+  DATA.items.forEach((it, i) => {
+    const row = document.createElement("div");
+    row.className = "row" + (it._cand ? " cand" : "");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = selected.has(i);
+    cb.disabled = it.locked;
+    cb.onchange = () => { cb.checked ? selected.add(i) : selected.delete(i); };
+    const badge = document.createElement("span");
+    badge.style.cssText = "white-space:nowrap;font-size:11px;font-weight:700;padding:2px 7px;border-radius:8px;" +
+      (it._cand ? "background:#2e9e5b;color:#fff" : "background:#555;color:#fff");
+    badge.textContent = it.locked ? "残す（固定）" : it._cand ? ("移す推奨 " + it._rank + "位") : "残す";
+    const sec = document.createElement("span"); sec.className = "sec"; sec.textContent = it.section;
+    const pv = document.createElement("span"); pv.className = "pv"; pv.textContent = it.preview;
+    const rs = document.createElement("span"); rs.className = "sec";
+    rs.textContent = it.locked ? it.lock_reason : (it.latest ? ("最終更新 " + it.latest) : "日付なし（常設の情報）");
+    const sz = document.createElement("span"); sz.className = "sz"; sz.textContent = yen(it.bytes);
+    row.append(cb, badge, sec, pv, rs, sz);
+    box.appendChild(row);
+  });
+  document.getElementById("deadStat").textContent = DATA.dead_refs.length + " 件";
+  document.getElementById("detailStat").textContent = DATA.detail_count + " 件";
+  document.getElementById("dailyStat").textContent = DATA.daily_logs + " 件";
+  document.getElementById("orphanStat").textContent = DATA.orphan_count + " 件";
+  document.getElementById("deadList").innerHTML =
+    DATA.dead_refs.length ? "参照切れ: " + DATA.dead_refs.map(x => "<code>" + x + "</code>").join(" / ") : "";
+  document.getElementById("orphanList").innerHTML =
+    DATA.orphans.length ? "参照されていない詳細: " + DATA.orphans.map(x => "<code>" + x + "</code>").join(" / ") : "";
+}
+document.getElementById("detailBtn").onclick = () => {
+  const layer = document.getElementById("detailLayer");
+  layer.hidden = !layer.hidden;
+  document.getElementById("detailBtn").textContent = layer.hidden ? "詳細" : "閉じる";
+};
+document.getElementById("omakaseBtn").onclick = () => {
+  applyDefaultSelection();
+  render();
+  showPlan(makePlan([...selected]), "facePlan");
+};
+document.getElementById("budget").oninput = e => { budget = +e.target.value; applyDefaultSelection(); render(); };
+document.getElementById("budgetNum").onchange = e => { budget = Math.max(500, +e.target.value || DATA.default_budget); applyDefaultSelection(); render(); };
+document.getElementById("autoBtn").onclick = () => { applyDefaultSelection(); render(); };
+document.getElementById("clearBtn").onclick = () => { showPlan(makePlan([...selected]), "planOut"); };
+applyDefaultSelection();
+render();
+</script>
+</body>
+</html>
+"""
+
+
+# ---------------------------------------------------------------------
 # update-check: the only network path in this tool.
 #
 # Everything in this section exists solely for the update-check
@@ -7617,7 +8833,7 @@ def fetch_latest_release() -> dict[str, Any]:
         LATEST_RELEASE_API_URL,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": f"memory-doctor/{TOOL_VERSION}",
+            "User-Agent": f"musedoctor/{TOOL_VERSION}",
         },
     )
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -7631,7 +8847,7 @@ def download_bytes(url: str) -> bytes:
     import urllib.request
 
     request = urllib.request.Request(
-        url, headers={"User-Agent": f"memory-doctor/{TOOL_VERSION}"}
+        url, headers={"User-Agent": f"musedoctor/{TOOL_VERSION}"}
     )
     with urllib.request.urlopen(request, timeout=60) as response:
         return response.read()
@@ -7721,13 +8937,13 @@ def run_update_check(
     if not version_is_newer(latest, TOOL_VERSION):
         report["status"] = "up_to_date"
         report["message"] = (
-            f"memory-doctor {TOOL_VERSION} is the latest release."
+            f"musedoctor {TOOL_VERSION} is the latest release."
         )
         return report
     if mode == "notify":
         report["status"] = "update_available"
         report["message"] = (
-            f"memory-doctor {latest} is available "
+            f"musedoctor {latest} is available "
             f"(installed: {TOOL_VERSION}). Nothing was downloaded "
             "or changed; see the release page to update."
         )
@@ -7783,14 +8999,14 @@ def run_update_check(
     report["backup_path"] = str(backup)
     report["installed_sha256"] = sha256_hex(data)
     report["message"] = (
-        f"updated memory-doctor {TOOL_VERSION} -> {latest}. "
+        f"updated musedoctor {TOOL_VERSION} -> {latest}. "
         f"The previous file was kept at {backup}."
     )
     return report
 
 
 def print_update_check(report: dict[str, Any]) -> None:
-    print("Memory Doctor — update-check")
+    print("Muse Doctor — update-check")
     print(f"Installed version: {report['tool_version']}")
     print(f"Update mode: {report['mode']}")
     if report.get("latest_version"):
@@ -7804,14 +9020,14 @@ def print_update_check(report: dict[str, Any]) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="memory-doctor",
+        prog="musedoctor",
         description="Inspect file-based agent memory and move overflow detail out of it.",
     )
     parser.add_argument("--config", type=Path, help="path to config JSON")
     parser.add_argument(
         "--version",
         action="version",
-        version=f"memory-doctor {TOOL_VERSION}",
+        version=f"musedoctor {TOOL_VERSION}",
     )
     parser.add_argument(
         "--today",
@@ -7995,9 +9211,35 @@ def build_parser() -> argparse.ArgumentParser:
     )
     unlock_parser.add_argument("--json", action="store_true", help="emit JSON")
 
+    report_parser = subparsers.add_parser(
+        "report",
+        help="write the single-file HTML diagnosis report (widget "
+        "face + detail layer) for the memory file; changes no "
+        "memory files. The report's clear plan is a selection "
+        "record only -- actual moves still run through "
+        "overflow-plan and apply",
+    )
+    report_parser.add_argument(
+        "--output",
+        help="HTML output path, or '-' for standard output; "
+        "defaults to the report.output setting "
+        "('reports/musedoctor-report-{date}.html')",
+    )
+    report_parser.add_argument(
+        "--budget",
+        type=int,
+        default=None,
+        help="budget in bytes for the report's meter and candidate "
+        "ranking (default: the report.budget_bytes setting, "
+        "else 20000)",
+    )
+    report_parser.add_argument(
+        "--json", action="store_true", help="emit JSON summary"
+    )
+
     update_parser = subparsers.add_parser(
         "update-check",
-        help="check GitHub for a newer memory-doctor release (the "
+        help="check GitHub for a newer musedoctor release (the "
         "only command that uses the network). What happens then "
         "follows update.mode: \"off\" does not check, \"notify\" "
         "(default) only reports, \"auto\" downloads and installs "
@@ -8083,6 +9325,66 @@ def main(argv: Optional[list[str]] = None) -> int:
             if report["status"] == "aborted":
                 return EXIT_ABORTED
             return EXIT_OK
+
+        if args.command == "report":
+            html, data = build_report(
+                config, config_dir, args.budget, today
+            )
+            if args.output == "-":
+                print(html)
+                return EXIT_OK
+            output_path = (
+                resolve_path(args.output, config_dir)
+                if args.output
+                else report_output_path(config, config_dir, today)
+            )
+            if output_path.resolve() in guarded_plan_output_paths(
+                config, config_dir
+            ):
+                raise AbortError(
+                    f"refusing to write the report over a protected "
+                    f"path: {output_path}"
+                )
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_private(output_path, html.encode("utf-8"))
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "version": PLAN_VERSION,
+                            "tool_version": TOOL_VERSION,
+                            "output": str(output_path),
+                            "total_bytes": data["total_bytes"],
+                            "budget_bytes": data["default_budget"],
+                            "item_count": len(data["items"]),
+                            "candidate_count": data["candidate_count"],
+                            "candidate_bytes": data["candidate_bytes"],
+                            "broken_references": len(data["dead_refs"]),
+                            "orphan_detail_files": data["orphan_count"],
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                print(f"Muse Doctor — report ({TOOL_VERSION})")
+                print(f"Report written: {output_path}")
+                print(
+                    f"Memory: {data['total_bytes']} bytes "
+                    f"(budget {data['default_budget']}); "
+                    f"items: {len(data['items'])}; "
+                    f"move candidates at this budget: "
+                    f"{data['candidate_count']} "
+                    f"({data['candidate_bytes']} bytes); "
+                    f"broken references: {len(data['dead_refs'])}; "
+                    f"orphan detail files: {data['orphan_count']}"
+                )
+            return (
+                EXIT_WARNING
+                if data["total_bytes"] > data["default_budget"]
+                or data["dead_refs"]
+                else EXIT_OK
+            )
 
         if args.command == "apply":
             try:

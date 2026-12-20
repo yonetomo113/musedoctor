@@ -75,5 +75,19 @@
   "update": {
     "mode": "notify"
   },
+  "links": {
+    "general_references": true,
+    "index_drift": true,
+    "orphan_files": true,
+    "index_files": []
+  },
+  "report": {
+    "budget_bytes": 20000,
+    "output": "reports/musedoctor-report-{date}.html"
+  },
+  "claude_code": {
+    "projects_dir": "~/.claude/projects",
+    "memory_dirs": []
+  },
   "base_dir": ""
 }

@@ -1,16 +1,18 @@
-# memory-doctor
+# musedoctor
 
 Safe maintenance for file-based AI agent memory.
 
-memory-doctor is a Python CLI for inspecting, organizing, and maintaining file-based AI agent memory.
+musedoctor is a Python CLI for inspecting, organizing, and maintaining file-based AI agent memory.
 
 It checks memory files against configurable byte budgets, identifies potentially stale information, moves selected entries into verifiable detail files, and supports recovery from backups.
 
 The tool uses Python 3's standard library only. It does not require external dependencies, API keys, network access, or external AI services.
 
-Release: 1.2.0
+Release: 2.0.0
 Internal development version: v8.3
 Plan file format version: 8
+
+Renamed in 2.0.0: this tool was published as **memory-doctor** up to version 1.2.0. The name changed because several unrelated projects already use "memory-doctor". The repository moved to `yonetomo113/musedoctor`. Only the user-facing names changed (the tool name, the CLI name, and the update-check repository): the program file is still `memory_doctor.py`, and every on-disk format — the `memory-doctor-ref:` / `memory-doctor-id:` markers, the plan JSON `"tool": "memory-doctor"` field, the lock and history file names, and the default archive directory name — keeps the old name, so memories, plans, and configurations written by 1.x keep working unchanged. If you installed 1.x, replace `memory_doctor.py` as usual and run `update-check`; nothing else moves.
 
 Design principles
 
@@ -20,7 +22,7 @@ Design principles
 4. Verify integrity. SHA-256 hashes, backups, read-back verification, and operation journals support integrity checking and recovery.
 5. Avoid semantic rewriting. The tool does not summarize, reinterpret, or rewrite memory entries using AI.
 
-Important: memory-doctor cannot prevent another agent or editor from changing files at the same time. Stop other writers before running commands that modify files.
+Important: musedoctor cannot prevent another agent or editor from changing files at the same time. Stop other writers before running commands that modify files.
 
 ⸻
 
@@ -29,6 +31,7 @@ What it does
 | Command | Purpose | Writes data? |
 |---|---|---|
 | check | Check file sizes, references, and integrity | No |
+| report | Write the single-file HTML diagnosis report (widget face + detail layer) | Report file only |
 | stale | Identify potentially outdated entries | No |
 | overflow-plan | Generate a proposed move plan | Plan file only |
 | apply | Move selected entries to detail files | Only with --yes |
@@ -130,7 +133,7 @@ If the file is over budget but nothing can be selected, the plan still exits wit
 
 How memory overflow works
 
-memory-doctor moves eligible top-level list items from MEMORY.md into a detail file.
+musedoctor moves eligible top-level list items from MEMORY.md into a detail file.
 
 Before
 
@@ -219,7 +222,7 @@ However, inserting another identical item before it may change its occurrence nu
 
 Protecting important memory
 
-memory-doctor supports several protection mechanisms.
+musedoctor supports several protection mechanisms.
 
 Protected sections
 
@@ -292,7 +295,7 @@ The default remains the traditional exclusion-based selection mode for compatibi
 
 Integrity verification
 
-memory-doctor uses two SHA-256 hashes.
+musedoctor uses two SHA-256 hashes.
 
 Raw hash
 
@@ -379,6 +382,30 @@ The check covers:
 Reference verification opens the file named by the reference itself. Finding an identical item ID somewhere else does not make a broken path valid.
 
 Backups are excluded from overflow scanning and from the spare-copy evidence used for destructive repair.
+
+Reference hygiene (2.0.0)
+
+Beyond the references the tool writes itself, `check` also inspects the references you wrote by hand, in the memory file and the other configured files. These findings are warnings (exit code 1), never integrity failures, and the checks run only when the configuration has a `links` section (the default configuration supplies one; a configuration without the section behaves exactly as 1.x):
+
+* Broken references (`BROKEN_LINK`): Markdown links, `[[wiki links]]`, and plainly written paths (`~/...`, absolute paths, and relative paths such as `docs/guide.md`) whose target file does not exist. Lines inside fenced code blocks are examples, not references, and are skipped; a link inside backticks still counts. URLs, mailto links, and pure in-page anchors are not local references.
+* Index drift (`INDEX_DRIFT`): for each configured `INDEX.md` file (plus any `links.index_files` entries), files in the same directory that the index never mentions, and index entries — links, or bare filenames on bullet lines — whose file is missing. A filename mentioned in prose counts as "listed", but only an actual link or a bullet entry can be reported missing.
+* Orphan detail files (`ORPHAN_FILE`): detail files holding detail blocks that no reference and no moves record accounts for — the 1.x rule, unchanged. Detail files without blocks (hand-maintained detail or snapshot files) are reported separately, as a notice, only when their name appears neither in the memory file nor in any other detail file, because such files are often reached by directory convention.
+
+Each check can be turned off individually (`links.general_references`, `links.index_drift`, `links.orphan_files`). A `links` value of the wrong type is a configuration error, never silently ignored.
+
+Claude Code memory layout (2.0.0)
+
+`check` also understands the Claude Code auto-memory layout: a `MEMORY.md` index plus frontmatter notes in `~/.claude/projects/<project>/memory/`. With a `claude_code` section in the configuration, every discovered memory directory is checked: notes the index never links are index drift, links from the index or from notes (including `[[wiki links]]`, resolved by frontmatter `name` first, then by file name) whose target is missing are broken references, and notes without a frontmatter `name` are reported as a notice. Discovery scans `claude_code.projects_dir` for `*/memory` directories holding a `MEMORY.md`; `claude_code.memory_dirs` adds explicit directories (a missing one is reported). A directory where everything checks out reports a single OK line. These checks are read-only, like the rest of `check`.
+
+The HTML diagnosis report (2.0.0)
+
+```bash
+python3 memory_doctor.py report
+```
+
+`report` writes one self-contained HTML file (no external assets, no network) — by default `reports/musedoctor-report-<date>.html`, configurable as `report.output`. Its face is a widget: a circular meter, the current size against the budget, and two buttons — [お任せクリア] (accept the recommended move candidates) and [詳細] (open the detail layer). The detail layer has a budget slider (changing it recomputes the candidates on the spot), the full item table, and the other findings (broken references, detail-file and daily-log counts, unreferenced detail files).
+
+Candidates are computed mechanically, never by meaning: keep priority is locked items first (protected sections, keep markers, and the other `overflow_plan` protections — the same rules overflow-plan uses), then the newest items, then the smallest; whatever does not fit the budget becomes a move candidate, ranked oldest first and pre-checked. The budget starts at `report.budget_bytes` (default 20,000) or `--budget`. The plan the buttons produce is a record of the selection (with item IDs); it is not an apply plan and changes nothing. The actual moves still run through the reviewed `overflow-plan` → `apply` path. `--output -` prints the HTML to standard output instead of writing a file, and the command refuses to write over the memory file or other protected paths.
 
 Exit codes
 
@@ -784,7 +811,7 @@ python3 memory_doctor.py unlock \
 
 Forced unlock can permit conflicting writers. Use it only after confirming that no active operation needs the lock.
 
-The lock is cooperative: it protects against competing memory-doctor operations, not unrelated editors or agents.
+The lock is cooperative: it protects against competing musedoctor operations, not unrelated editors or agents.
 
 ⸻
 
@@ -818,6 +845,9 @@ Important configuration fields:
 | overflow_plan | Candidate selection, protection rules, and plan settings |
 | apply.backup_directory | Backup destination |
 | update.mode | How update-check reacts to a newer release: off / notify (default) / auto |
+| links | Reference-hygiene checks: general_references / index_drift / orphan_files (all default true), index_files (extra INDEX.md paths) |
+| report | HTML report: budget_bytes (default 20000) and output path template |
+| claude_code | Claude Code memory checks: projects_dir (default ~/.claude/projects) and memory_dirs (extra directories) |
 
 Memory budget
 
@@ -948,7 +978,7 @@ Check whether a newer release exists:
 python3 memory_doctor.py update-check
 ```
 
-`update-check` is the only command that uses the network. Every other command (check, stale, overflow-plan, apply, restore, repair, unlock) works entirely offline, exactly as before.
+`update-check` is the only command that uses the network. Every other command (check, report, stale, overflow-plan, apply, restore, repair, unlock) works entirely offline, exactly as before.
 
 What update-check does after the check is the owner's choice, set as `update.mode` in the configuration:
 
@@ -965,6 +995,15 @@ To update by hand: with a git checkout, `git pull`. With a release download, rep
 Compatibility: as long as the plan file format version (`plan_version`, currently 8) does not change, plans, configuration, and data written by an older release keep working in a newer one. A change to the format version is always called out in the changelog.
 
 ⸻
+
+Version 2.0.0
+
+Version 2.0.0 renames the tool to **musedoctor** and widens what `check` can see. It changes no safety behavior and no file formats; the plan file format remains version 8.
+
+1. Rename: the tool, the CLI, and the update-check repository are now musedoctor (`yonetomo113/musedoctor`). All on-disk format strings keep the old memory-doctor name (see the note at the top of this README), so 1.x memories, plans, and configurations work unchanged. The program file is still `memory_doctor.py`, so `update-check` in "auto" mode keeps working across the rename.
+2. Reference hygiene in `check`: hand-written broken references (Markdown links, `[[wiki links]]`, plainly written paths), index drift in `INDEX.md` files, and an orphan rule that also covers hand-maintained detail files (reported as a notice when a file is named nowhere). All three are warnings, gated on the new `links` configuration section.
+3. Claude Code memory layout: `check` discovers `~/.claude/projects/*/memory/` directories (plus configured `claude_code.memory_dirs`) and checks their `MEMORY.md` index against the frontmatter notes, including `[[link]]` targets.
+4. New command `report`: a single-file HTML diagnosis report with a widget face (meter + [お任せクリア] / [詳細]) and a detail layer (budget slider, item table, findings). Candidate ranking is mechanical — locked first, then newest, then smallest; the over-budget remainder is ranked oldest first. The report's plan is a selection record only; moves still run through `overflow-plan` → `apply`.
 
 Version 1.2.0
 
@@ -1013,7 +1052,7 @@ Known limitations
 
 Concurrent editing
 
-memory-doctor does not provide exclusive access against external editors or AI agents.
+musedoctor does not provide exclusive access against external editors or AI agents.
 
 A separate process can modify a file after the final pre-write hash check and before replacement.
 
@@ -1053,7 +1092,7 @@ Recovery boundaries
 
 Scope
 
-memory-doctor does not provide:
+musedoctor does not provide:
 
 * AI-based memory summarization.
 * Semantic rewriting or deduplication.

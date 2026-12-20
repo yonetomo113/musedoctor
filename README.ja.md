@@ -1,10 +1,12 @@
-# memory-doctor
+# musedoctor
 
 ファイル形式のエージェントメモリを点検し、肥大化した本体から詳細を外へ移すための小さな CLI です。Python 3 の標準ライブラリだけで動き、外部依存はありません。
 
+**改名のお知らせ（2.0.0）**：この道具は 1.2.0 まで **memory-doctor** という名前で公開していました。「memory-doctor」は同名の別プロジェクトが複数あるため、2.0.0 で **musedoctor** に改名し、リポジトリも `yonetomo113/musedoctor` へ移りました。変わったのは利用者向けの名前（道具名・CLI名・更新確認の参照先）だけです。プログラムファイル名は `memory_doctor.py` のままで、ファイルに書き込まれる形式（`memory-doctor-ref:`／`memory-doctor-id:` のマーカー、計画 JSON の `"tool": "memory-doctor"`、ロックや履歴のファイル名、アーカイブの既定フォルダ名）は旧名のまま据え置いたので、1.x で作ったメモリ・計画・設定はそのまま使えます。1.x を入れている人は、いつもどおり本体ファイルを差し替えて `update-check` を実行してください。それ以外に移行作業はありません。
+
 ## English overview
 
-memory-doctor is a small CLI that keeps a file-based agent memory healthy. It checks a main memory file (such as `MEMORY.md`) against a byte budget, plans which items to move out to detail files, applies the move so the main file keeps only a title and a verifiable reference, and can restore the main file from its backup. It runs on the Python 3 standard library only, with no external dependencies.
+musedoctor (formerly memory-doctor, renamed in 2.0.0) is a small CLI that keeps a file-based agent memory healthy. It checks a main memory file (such as `MEMORY.md`) against a byte budget, plans which items to move out to detail files, applies the move so the main file keeps only a title and a verifiable reference, and can restore the main file from its backup. It runs on the Python 3 standard library only, with no external dependencies.
 
 Design priorities:
 
@@ -13,9 +15,9 @@ Design priorities:
 - **Plans before writes.** Moves, deletions and hash repairs are first written as reviewable plan files pinned to the hashes of everything they touch, and are re-validated right before execution.
 - **Auditable recovery.** Interrupted operations leave a journal. Manually accepting an unresolved state is itself recorded and stays visible in later checks.
 
-Limits: the lock only coordinates memory-doctor processes. An edit by another program in the last instant before a write can be lost, so run write commands only while other writers are stopped. See "既知の限界" below.
+Limits: the lock only coordinates musedoctor processes. An edit by another program in the last instant before a write can be lost, so run write commands only while other writers are stopped. See "既知の限界" below.
 
-Before release, the test suite (136 tests) passed, and a move-and-restore round trip on a copy of real data reproduced the original file byte-for-byte.
+Before release, the test suite (182 tests: 162 in the main suite, 14 security regression tests, 6 upgrade-generator self-tests) passed, and a move-and-restore round trip on a copy of real data reproduced the original file byte-for-byte.
 
 The full specification below is in Japanese.
 
@@ -30,8 +32,8 @@ The full specification below is in Japanese.
 ## はじめかた
 
 ```bash
-git clone https://github.com/yonetomo113/memory-doctor.git memory-doctor
-cd memory-doctor
+git clone https://github.com/yonetomo113/musedoctor.git musedoctor
+cd musedoctor
 cp config.example.json config.json   # 自分の環境に合わせて編集する（「設定」の節を参照）
 python3 memory_doctor.py check       # 読むだけ。何も変更しない
 python3 memory_doctor.py overflow-plan
@@ -211,6 +213,7 @@ python3 memory_doctor.py repair --unarchive ovf-xxxxxxxxxxxx --yes  # 退避し�
 python3 memory_doctor.py unlock        # ロックファイルの中身を表示する
 python3 memory_doctor.py unlock --yes  # ロックファイルを削除する（生存中プロセスのものは拒否）
 python3 memory_doctor.py unlock --force --yes  # ロックファイルを強制解除する
+python3 memory_doctor.py report        # 診断書（単一HTML）を reports/ へ書き出す（メモリは変更しない）
 python3 memory_doctor.py --version     # 版を表示する
 python3 memory_doctor.py update-check  # GitHub の最新リリースを確認する（通信するのはこのコマンドだけ。既定は知らせるだけ）
 ```
@@ -262,7 +265,22 @@ python3 memory_doctor.py overflow-plan --output -   # 標準出力
 - **手動で閉じられたジャーナルの監査**（`NOTICE`）：`repair --close-journal` で「不明」のまま閉じられたジャーナルがある場合、その受容の記録（監査ファイル `.repair-journal-audit.json` の `CLOSED_UNRESOLVED` 履歴）の件数を表示します。終了コードには影響しません
 - **インデントされた行への注意**（`NOTICE`）：項目の外に4字以上のインデント行がある場合に報告します（4字下げコードブロックは解析しないため、その中の構造は項目として見えません）。終了コードには影響しません。JSON 出力では `notices` 配列に入ります
 
+2.0.0 からは、道具自身が書いた参照に加えて、**手書きの参照**も点検します（設定に `links` セクションがある場合のみ。既定の設定には含まれます。これらは整合性の故障ではなく**警告**（終了コード 1）です）。
+
+- **手書き参照のリンク切れ**（`BROKEN_LINK`）：本体と設定対象ファイルの中の Markdown リンク、`[[wikiリンク]]`、そのまま書かれたパス（`~/...`、絶対パス、`docs/guide.md` のような相対パス）のうち、飛び先のファイルが無いもの。フェンス付きコードブロックの中は例示として読み飛ばします。URL・mailto・ページ内アンカーは対象外です
+- **索引のズレ**（`INDEX_DRIFT`）：設定対象の `INDEX.md`（と `links.index_files` で追加した索引）について、同じフォルダにあるのに索引に載っていないファイルと、索引の項目（リンク、または箇条書き行の素のファイル名）なのに実ファイルが無いものを報告します。地の文で名前が出ているだけのファイルは「載っている」扱いですが、欠けている側の判定はしません
+- **孤立した詳細ファイル**（`ORPHAN_FILE`）：詳細ブロックを持つファイルで、ブロックが本体の参照にも移出記録にも無いもの（1.x の規則そのまま）。ブロックを持たない手管理の詳細・スナップショットファイルは、本体にも他の詳細ファイルにも名前が出てこない場合だけ、**注意**（`NOTICE`）として別に報告します（フォルダの約束でたどる運用があるため、弱い信号は弱い段階で出します）
+- **Claude Code 形式のメモリ**：設定に `claude_code` セクションがある場合、`~/.claude/projects/<プロジェクト>/memory/`（`claude_code.projects_dir`）を自動で見つけ、`MEMORY.md` 索引と frontmatter 付きノート群を点検します。索引に載っていないノートは索引のズレ、索引やノートからのリンク（`[[リンク]]` は frontmatter の `name` → ファイル名の順で解決）の飛び先が無ければリンク切れ、frontmatter の `name` が無いノートは注意として報告します。`claude_code.memory_dirs` で対象フォルダを直接追加もできます（存在しないものは欠落として報告）
+
 参照切れ・孤立・中断・二重保持・正規化のみ一致・repair ジャーナルの残りは「整合性の故障」として、**終了コード 6** で区別します。終了コードの優先順位は **6（整合性故障）> 1（予算超過・警告）> 0（正常）** です（実行エラー 2 はこの限りではありません）。
+
+### `report`
+
+診断書を、外部依存のない単一 HTML ファイルとして書き出します（既定は `reports/musedoctor-report-<日付>.html`、設定 `report.output` で変更可）。メモリファイルは変更しません。
+
+表の顔はウィジェット寸法で、円形メーター＋現在のサイズと上限＋【お任せクリア】【詳細】の2ボタンだけです。【詳細】を開くと、上限スライダー（変えると候補がその場で変わります）＋項目表＋その他の所見（参照切れ、詳細ファイル・日次ログの件数、どこからも参照されていない詳細ファイル）が出ます。
+
+候補は意味判断なしの機械計算です。残す優先度は「固定（保護セクション・保持マーカーなど `overflow_plan` と同じ保護規則）→ 新しい順 → 小さい順」で、上限に収まらない分が古い順に「移す推奨 1位・2位…」として既定でチェックが入ります。上限の初期値は設定 `report.budget_bytes`（既定 20,000 バイト）で、`--budget` でも変えられます。ボタンが作る計画ファイルは、項目 ID を含む**選択の記録**であり、適用計画ではありません。実際の移動は従来どおり `overflow-plan` → `apply` の経路で行います。`--output -` で標準出力へ出せます。本体ファイルなど保護対象のパスへの上書きは拒否します。
 
 ### `stale`
 
@@ -381,7 +399,7 @@ python3 memory_doctor.py overflow-plan --output -   # 標準出力
 
 ### `update-check`
 
-GitHub の最新リリースを確認し、現在の版（`--version` で表示される `TOOL_VERSION`）と比べます。**通信するのはこのコマンドだけで、他のコマンド（check／stale／overflow-plan／apply／restore／repair／unlock）は一切通信しません。** 確認の後にどうするかは設定 `update.mode` で本人が選びます（既定は `notify`）。
+GitHub の最新リリースを確認し、現在の版（`--version` で表示される `TOOL_VERSION`）と比べます。**通信するのはこのコマンドだけで、他のコマンド（check／report／stale／overflow-plan／apply／restore／repair／unlock）は一切通信しません。** 確認の後にどうするかは設定 `update.mode` で本人が選びます（既定は `notify`）。
 
 - `off`：確認自体をしません。設定が off である旨を表示して終わります（何も取得しません）。
 - `notify`（既定）：新しい版があれば、版番号とリリースページの URL を知らせるだけです。ダウンロードも変更もしません。
