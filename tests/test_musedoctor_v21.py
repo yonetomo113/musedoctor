@@ -1,4 +1,4 @@
-"""Tests for the musedoctor 2.1.0 changes: the home-screen
+"""Tests for the musedoctor 2.1.1 changes: the home-screen
 widget commands.
 
 * widget-status writes the memory state as JSON.  The contract
@@ -82,15 +82,15 @@ class WidgetFixture(unittest.TestCase):
 
 class WidgetStatusTests(WidgetFixture):
     def test_version_is_2_1_0(self):
-        self.assertEqual(memory_doctor.TOOL_VERSION, "2.1.0")
+        self.assertEqual(memory_doctor.TOOL_VERSION, "2.1.1")
 
     def test_status_shape(self):
         status = memory_doctor.build_widget_status(
             self.config, self.root, None, TODAY, UPDATED
         )
         self.assertEqual(status["tool"], "musedoctor")
-        self.assertEqual(status["version"], "2.1.0")
-        self.assertEqual(status["tool_version"], "2.1.0")
+        self.assertEqual(status["version"], "2.1.1")
+        self.assertEqual(status["tool_version"], "2.1.1")
         text = (self.root / "MEMORY.md").read_text(encoding="utf-8")
         self.assertEqual(
             status["total_bytes"], memory_doctor.byte_len(text)
@@ -179,7 +179,7 @@ class WidgetStatusTests(WidgetFixture):
             )
         payload = json.loads(buffer.getvalue())
         self.assertEqual(payload["tool"], "musedoctor")
-        self.assertEqual(payload["version"], "2.1.0")
+        self.assertEqual(payload["version"], "2.1.1")
         self.assertIn("T", payload["updated"])
         # The fixture memory has a broken reference, so the
         # command warns, like report does.
@@ -294,17 +294,22 @@ class WidgetScriptTests(WidgetFixture):
             'const SIGNAL_URL = "https://example.com/signal";',
             script,
         )
-        self.assertIn("musedoctor 2.1.0", script)
+        self.assertIn("musedoctor 2.1.1", script)
         # The face matches the HTML report: title, meter with the
         # percentage on top, byte counts, and the status band.
         self.assertIn("musedoctor 診断書", script)
         self.assertIn("addProgress", script)
         self.assertIn("メモリ使用量", script)
         self.assertIn("移す候補はありません", script)
-        # Both buttons, with the documented action ids.
-        self.assertIn("addButton", script)
-        self.assertIn('"お任せクリア", { id: "clear" }', script)
-        self.assertIn('{ id: "detail" }', script)
+        # Both buttons, with the documented action ids.  Since
+        # 2.1.1 the buttons are stacks carrying setAction (the
+        # stock addButton renders as a blue text link, which
+        # clashed with the report design); the tap still arrives
+        # as args.widgetAction with the same ids.
+        self.assertNotIn("addButton(", script)
+        self.assertIn("setAction(title, { id: id })", script)
+        self.assertIn('addActionButton(row, "お任せクリア", "clear"', script)
+        self.assertIn('"detail", true)', script)
         self.assertIn("args.widgetAction", script)
         # The detail view is a toggle persisted in a state file.
         self.assertIn("FileManager.local()", script)
@@ -318,6 +323,27 @@ class WidgetScriptTests(WidgetFixture):
         self.assertNotIn("__DATA_URL__", script)
         self.assertNotIn("__SIGNAL_URL__", script)
         self.assertNotIn("__TOOL_VERSION__", script)
+
+    def test_script_fits_the_medium_widget_height(self):
+        # 2.1.1: the 2.1.0 face overflowed the medium widget
+        # (about 170pt tall) and the title row was clipped at the
+        # top edge.  The generated script now pins the compact
+        # dimensions: slim widget padding, a 72pt gauge, a 20pt
+        # headline number, 30pt button stacks, and a one-line
+        # footnote -- about 145pt of content in total.
+        script = memory_doctor.render_widget_script(
+            "https://example.com/status.json",
+            "https://example.com/signal",
+        )
+        self.assertIn("setPadding(8, 14, 8, 14)", script)
+        self.assertIn("new Size(72, 72)", script)
+        self.assertIn("const S = 72", script)
+        self.assertIn("Font.boldSystemFont(20)", script)
+        self.assertIn("new Size(158, 30)", script)
+        self.assertIn("Font.systemFont(9)", script)
+        # The oversized 2.1.0 dimensions are gone.
+        self.assertNotIn("new Size(100, 100)", script)
+        self.assertNotIn("Font.boldSystemFont(24)", script)
 
     def test_script_with_empty_signal_url(self):
         script = memory_doctor.render_widget_script(
@@ -351,7 +377,8 @@ class WidgetScriptTests(WidgetFixture):
         self.assertEqual(code, memory_doctor.EXIT_OK)
         script = (self.root / "widget.js").read_text(encoding="utf-8")
         self.assertIn("https://example.com/status.json", script)
-        self.assertIn('{ id: "clear" }', script)
+        self.assertIn("setAction", script)
+        self.assertIn('"clear"', script)
 
     def test_script_cli_requires_a_data_url(self):
         config_path = self.write_config()

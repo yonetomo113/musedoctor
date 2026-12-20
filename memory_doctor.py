@@ -169,7 +169,7 @@ EXIT_CONFLICT = 5
 EXIT_INTEGRITY = 6
 
 PLAN_VERSION = 8  # plan JSON format unchanged since memory-doctor 1.0
-TOOL_VERSION = "2.1.0"
+TOOL_VERSION = "2.1.1"
 # The on-disk formats keep the original "memory-doctor" name: plan
 # files, moves records, archive indexes, journals and the
 # memory-doctor-ref / memory-doctor-id / keep / allow markers all
@@ -8997,13 +8997,13 @@ function baseName(p) {
 
 // ----- gauge -----
 function drawGaugeImage(pct) {
-  const S = 116, R = 46, CX = S / 2, CY = S / 2;
+  const S = 72, R = 30, CX = S / 2, CY = S / 2;
   const ctx = new DrawContext();
   ctx.size = new Size(S, S);
   ctx.opaque = false;
   ctx.respectScreenScale = true;
   ctx.setStrokeColor(new Color("#ffffff", 0.16));
-  ctx.setLineWidth(11);
+  ctx.setLineWidth(8);
   const ring = new Path();
   ring.addEllipse(new Rect(CX - R, CY - R, R * 2, R * 2));
   ctx.addPath(ring);
@@ -9011,7 +9011,7 @@ function drawGaugeImage(pct) {
   const frac = Math.max(0, Math.min(100, pct)) / 100;
   if (frac > 0) {
     ctx.setStrokeColor(pct > 100 ? new Color("#d64545") : new Color("#2e9e5b"));
-    ctx.setLineWidth(11);
+    ctx.setLineWidth(8);
     const arc = new Path();
     const steps = Math.max(2, Math.floor(72 * frac));
     for (let i = 0; i <= steps; i++) {
@@ -9036,11 +9036,11 @@ function addGauge(parent, pct) {
       style: "circular",
       progressColor: pct > 100 ? new Color("#d64545") : new Color("#2e9e5b"),
       trackColor: new Color("#ffffff", 0.16),
-      thickness: 10,
+      thickness: 8,
     });
-    gauge.size = new Size(100, 100);
+    gauge.size = new Size(72, 72);
     const label = gauge.addText(pct + "%");
-    label.font = Font.boldSystemFont(20);
+    label.font = Font.boldSystemFont(16);
     label.textColor = new Color("#f2f2f2");
     label.centerAlignText();
     return;
@@ -9048,13 +9048,13 @@ function addGauge(parent, pct) {
     // Fall through to the drawn gauge.
   }
   const stack = parent.addStack();
-  stack.size = new Size(100, 100);
+  stack.size = new Size(72, 72);
   stack.backgroundImage = drawGaugeImage(pct);
   stack.layoutHorizontally();
   stack.centerAlignContent();
   stack.addSpacer();
   const label = stack.addText(pct + "%");
-  label.font = Font.boldSystemFont(20);
+  label.font = Font.boldSystemFont(16);
   label.textColor = new Color("#f2f2f2");
   stack.addSpacer();
 }
@@ -9065,11 +9065,39 @@ function addTitle(w, d) {
   row.layoutHorizontally();
   row.bottomAlignContent();
   const title = row.addText("musedoctor 診断書");
-  title.font = Font.boldSystemFont(14);
+  title.font = Font.boldSystemFont(13);
   title.textColor = new Color("#f2f2f2");
   const meta = row.addText("  musedoctor " + d.version + " / " + String(d.updated || "").slice(0, 10));
-  meta.font = Font.systemFont(11);
+  meta.font = Font.systemFont(10);
   meta.textColor = new Color("#f2f2f2", 0.6);
+}
+
+function addActionButton(row, title, id, bordered) {
+  // A button built from a stack: the stack's contents are the
+  // button's appearance (dark ground, white text, rounded
+  // corners -- the HTML report's design), and setAction makes
+  // the tap run the widget action with this id, read back from
+  // args.widgetAction.id exactly as with addButton.  (The stock
+  // addButton renders as a plain blue text link, which clashed
+  // with the report design.)
+  const btn = row.addStack();
+  btn.size = new Size(158, 30);
+  btn.backgroundColor = new Color("#2c313a");
+  btn.cornerRadius = 10;
+  if (bordered) {
+    btn.borderWidth = 1;
+    btn.borderColor = new Color("#4a5160");
+  }
+  btn.layoutHorizontally();
+  btn.centerAlignContent();
+  btn.addSpacer();
+  const label = btn.addText(title);
+  label.font = Font.boldSystemFont(13);
+  label.textColor = new Color("#f2f2f2");
+  label.centerAlignText();
+  btn.addSpacer();
+  btn.setAction(title, { id: id });
+  return btn;
 }
 
 function addButtons(w, d, state) {
@@ -9078,72 +9106,85 @@ function addButtons(w, d, state) {
   row.spacing = 10;
   row.centerAlignContent();
   if (candidateCount(d) > 0) {
-    row.addButton("お任せクリア", { id: "clear" });
+    addActionButton(row, "お任せクリア", "clear", false);
   } else {
     // No candidates: the clear button is shown disabled, exactly
-    // as in the HTML report -- a band that cannot be tapped.
+    // as in the HTML report -- a band that cannot be tapped (no
+    // action is attached).
     const off = row.addStack();
+    off.size = new Size(158, 30);
     off.backgroundColor = new Color("#555555");
     off.cornerRadius = 10;
-    off.setPadding(8, 16, 8, 16);
+    off.layoutHorizontally();
+    off.centerAlignContent();
+    off.addSpacer();
     const label = off.addText("お任せクリア");
-    label.font = Font.systemFont(14);
+    label.font = Font.systemFont(13);
     label.textColor = new Color("#cccccc");
+    label.centerAlignText();
+    off.addSpacer();
   }
-  row.addSpacer();
-  row.addButton(state.showDetail ? "閉じる" : "詳細", { id: "detail" });
+  addActionButton(row, state.showDetail ? "閉じる" : "詳細", "detail", true);
 }
 
 function addFootnotes(w, d, state) {
+  // One small line: the target, plus the clear-request record
+  // when there is one.  (Separate lines for each note pushed
+  // the face past the medium widget's height and clipped the
+  // title, so the notes share a single line now.)
+  w.addSpacer(4);
+  let line = "対象: " + baseName(d.target);
   if (state.clearRequestedAt) {
-    w.addSpacer(6);
-    const t = w.addText("クリア依頼済み（" + String(state.clearRequestedAt).slice(0, 16).replace("T", " ") + "）");
-    t.font = Font.systemFont(10);
-    t.textColor = new Color("#3fb96f");
+    line += " ／ クリア依頼済み " + String(state.clearRequestedAt).slice(11, 16);
   }
   if (state.clearError) {
-    w.addSpacer(6);
-    const t = w.addText(state.clearError);
-    t.font = Font.systemFont(10);
-    t.textColor = new Color("#e5534b");
+    line += " ／ " + state.clearError;
   }
-  w.addSpacer(6);
-  const note = w.addText("対象: " + baseName(d.target));
-  note.font = Font.systemFont(10);
-  note.textColor = new Color("#f2f2f2", 0.5);
+  const note = w.addText(line);
+  note.font = Font.systemFont(9);
+  note.textColor = state.clearError
+    ? new Color("#e5534b")
+    : state.clearRequestedAt
+      ? new Color("#3fb96f")
+      : new Color("#f2f2f2", 0.5);
 }
 
 // ----- face -----
 function buildFace(w, d, state) {
+  // Height budget (medium widget, about 170pt tall, 8pt of
+  // padding top and bottom): title 16 + 4 + gauge row 74 + 6 +
+  // buttons 30 + 4 + footnote 11 = about 145pt of content in
+  // about 154pt of room.  The 2.1.0 layout ran to about 185pt
+  // and the title was clipped at the top edge.
   addTitle(w, d);
-  w.addSpacer(8);
+  w.addSpacer(4);
   const pct = percentOf(d);
   const row = w.addStack();
   row.layoutHorizontally();
   row.centerAlignContent();
   addGauge(row, pct);
-  row.addSpacer(12);
+  row.addSpacer(10);
   const col = row.addStack();
   col.layoutVertically();
   const lbl = col.addText("メモリ使用量");
-  lbl.font = Font.systemFont(12);
+  lbl.font = Font.systemFont(11);
   lbl.textColor = new Color("#f2f2f2", 0.75);
   const big = col.addText(fmt(d.total_bytes) + " バイト");
-  big.font = Font.boldSystemFont(24);
+  big.font = Font.boldSystemFont(20);
   big.textColor = new Color("#f2f2f2");
   const cap = col.addText("上限 " + fmt(d.budget_bytes) + " バイト");
-  cap.font = Font.systemFont(12);
+  cap.font = Font.systemFont(11);
   cap.textColor = new Color("#f2f2f2", 0.75);
-  col.addSpacer(4);
+  col.addSpacer(3);
   const count = candidateCount(d);
   const band = col.addStack();
   band.cornerRadius = 6;
-  band.setPadding(3, 8, 3, 8);
+  band.setPadding(2, 7, 2, 7);
   band.backgroundColor = count > 0 ? new Color("#5a3a14") : new Color("#3a2320");
   const bandText = band.addText(count > 0 ? "移す候補 " + count + " 件" : "移す候補はありません");
-  bandText.font = Font.systemFont(12);
+  bandText.font = Font.systemFont(11);
   bandText.textColor = count > 0 ? new Color("#f0b95a") : new Color("#e8a09a");
-  w.addSpacer(10);
+  w.addSpacer(6);
   addButtons(w, d, state);
   addFootnotes(w, d, state);
 }
@@ -9151,46 +9192,46 @@ function buildFace(w, d, state) {
 // ----- detail layer -----
 function buildDetail(w, d, state) {
   addTitle(w, d);
-  w.addSpacer(6);
-  const head = w.addText("詳細 — 移す候補と所見");
-  head.font = Font.boldSystemFont(12);
-  head.textColor = new Color("#f2f2f2");
   w.addSpacer(4);
+  const head = w.addText("詳細 — 移す候補と所見");
+  head.font = Font.boldSystemFont(11);
+  head.textColor = new Color("#f2f2f2");
+  w.addSpacer(3);
   const items = (d.candidates && d.candidates.items) || [];
   if (items.length === 0) {
     const t = w.addText("移す候補はありません");
-    t.font = Font.systemFont(11);
+    t.font = Font.systemFont(10);
     t.textColor = new Color("#f2f2f2", 0.8);
   } else {
-    for (const c of items.slice(0, 8)) {
+    for (const c of items.slice(0, 6)) {
       const line = w.addText(
         c.rank + "位 [" + c.section + "] " + fmt(c.bytes) + " バイト" +
         (c.latest ? "（最終 " + c.latest + "）" : "（日付なし）")
       );
-      line.font = Font.systemFont(11);
+      line.font = Font.systemFont(10);
       line.textColor = new Color("#f2f2f2", 0.9);
     }
-    if (items.length > 8) {
-      const more = w.addText("…ほか " + (items.length - 8) + " 件");
-      more.font = Font.systemFont(11);
+    if (items.length > 6) {
+      const more = w.addText("…ほか " + (items.length - 6) + " 件");
+      more.font = Font.systemFont(10);
       more.textColor = new Color("#f2f2f2", 0.6);
     }
     const sum = w.addText("候補の合計 " + fmt(d.candidate_bytes) + " バイト");
-    sum.font = Font.systemFont(11);
+    sum.font = Font.systemFont(10);
     sum.textColor = new Color("#f2f2f2", 0.8);
   }
-  w.addSpacer(4);
+  w.addSpacer(3);
   const findings = w.addText(
     "参照切れ " + d.dead_refs + " 件 / どこからも参照されていない詳細ファイル " + d.orphans + " 件"
   );
-  findings.font = Font.systemFont(11);
+  findings.font = Font.systemFont(10);
   findings.textColor = new Color("#f2f2f2", 0.8);
   const usage = w.addText(
     "使用量 " + fmt(d.total_bytes) + " / 上限 " + fmt(d.budget_bytes) + " バイト（" + percentOf(d) + "%）"
   );
-  usage.font = Font.systemFont(11);
+  usage.font = Font.systemFont(10);
   usage.textColor = new Color("#f2f2f2", 0.8);
-  w.addSpacer(8);
+  w.addSpacer(5);
   addButtons(w, d, state);
   addFootnotes(w, d, state);
 }
@@ -9239,15 +9280,16 @@ if (data && candidateCount(data) === 0 && state.clearRequestedAt) {
 
 const widget = new ListWidget();
 widget.backgroundColor = new Color("#16181d");
+widget.setPadding(8, 14, 8, 14);
 widget.refreshAfterDate = new Date(Date.now() + 60 * 60 * 1000);
 
 if (!data) {
   const title = widget.addText("musedoctor 診断書");
-  title.font = Font.boldSystemFont(14);
+  title.font = Font.boldSystemFont(13);
   title.textColor = new Color("#f2f2f2");
-  widget.addSpacer(8);
+  widget.addSpacer(6);
   const t = widget.addText("データを取得できませんでした");
-  t.font = Font.systemFont(12);
+  t.font = Font.systemFont(11);
   t.textColor = new Color("#f2f2f2", 0.7);
 } else if (state.showDetail) {
   buildDetail(widget, data, state);

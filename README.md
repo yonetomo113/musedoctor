@@ -8,7 +8,7 @@ It checks memory files against configurable byte budgets, identifies potentially
 
 The tool uses Python 3's standard library only. It does not require external dependencies, API keys, network access, or external AI services.
 
-Release: 2.1.0
+Release: 2.1.1
 Internal development version: v8.3
 Plan file format version: 8
 
@@ -1014,6 +1014,13 @@ To update by hand: with a git checkout, `git pull`. With a release download, rep
 Compatibility: as long as the plan file format version (`plan_version`, currently 8) does not change, plans, configuration, and data written by an older release keep working in a newer one. A change to the format version is always called out in the changelog.
 
 ⸻
+
+Version 2.1.1
+
+Version 2.1.1 fixes only the generated widget script's layout, found on a real device (iPhone, Scriptable medium preview). It changes no safety behavior and no file formats; the plan file format remains version 8.
+
+1. The 2.1.0 face overflowed the medium widget (about 170pt tall) and the title row was clipped at the top edge. The layout is compacted to about 145pt of content: fixed widget padding (8/14), a 72pt gauge (was 100pt), a 20pt headline number (was 24pt), smaller type throughout, and a single-line 9pt footnote.
+2. The buttons are now stacks carrying `setAction` instead of the stock `addButton`, which rendered as a plain blue text link. They match the HTML report's design (dark ground, white text, rounded corners); the action ids and meanings are unchanged (`detail` toggles the detail view, `clear` POSTs the clear request when candidates exist), and with no candidates [お任せクリア] remains a disabled band.
 
 Version 2.1.0
 

@@ -3369,7 +3369,7 @@ class MemoryDoctorTests(unittest.TestCase):
                 memory_doctor.main(["--version"])
         self.assertEqual(caught.exception.code, 0)
         self.assertIn(memory_doctor.TOOL_VERSION, buffer.getvalue())
-        self.assertEqual(memory_doctor.TOOL_VERSION, "2.1.0")
+        self.assertEqual(memory_doctor.TOOL_VERSION, "2.1.1")
 
     def test_check_json_and_plan_carry_tool_version(self):
         buffer = io.StringIO()
@@ -3378,10 +3378,10 @@ class MemoryDoctorTests(unittest.TestCase):
                 ["--config", str(self.config_path), "check", "--json"]
             )
         payload = json.loads(buffer.getvalue())
-        self.assertEqual(payload["tool_version"], "2.1.0")
+        self.assertEqual(payload["tool_version"], "2.1.1")
         self.assertEqual(payload["version"], memory_doctor.PLAN_VERSION)
         _plan_path, plan = self.make_plan()
-        self.assertEqual(plan["tool_version"], "2.1.0")
+        self.assertEqual(plan["tool_version"], "2.1.1")
         self.assertEqual(plan["plan_version"], memory_doctor.PLAN_VERSION)
 
     def test_update_mode_defaults_and_validation(self):
