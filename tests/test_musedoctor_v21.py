@@ -1,4 +1,4 @@
-"""Tests for the musedoctor 2.1.1 changes: the home-screen
+"""Tests for the musedoctor 2.1.x-2.2.0 changes: the home-screen
 widget commands.
 
 * widget-status writes the memory state as JSON.  The contract
@@ -82,15 +82,15 @@ class WidgetFixture(unittest.TestCase):
 
 class WidgetStatusTests(WidgetFixture):
     def test_version_is_2_1_0(self):
-        self.assertEqual(memory_doctor.TOOL_VERSION, "2.1.1")
+        self.assertEqual(memory_doctor.TOOL_VERSION, "2.2.0")
 
     def test_status_shape(self):
         status = memory_doctor.build_widget_status(
             self.config, self.root, None, TODAY, UPDATED
         )
         self.assertEqual(status["tool"], "musedoctor")
-        self.assertEqual(status["version"], "2.1.1")
-        self.assertEqual(status["tool_version"], "2.1.1")
+        self.assertEqual(status["version"], "2.2.0")
+        self.assertEqual(status["tool_version"], "2.2.0")
         text = (self.root / "MEMORY.md").read_text(encoding="utf-8")
         self.assertEqual(
             status["total_bytes"], memory_doctor.byte_len(text)
@@ -179,7 +179,7 @@ class WidgetStatusTests(WidgetFixture):
             )
         payload = json.loads(buffer.getvalue())
         self.assertEqual(payload["tool"], "musedoctor")
-        self.assertEqual(payload["version"], "2.1.1")
+        self.assertEqual(payload["version"], "2.2.0")
         self.assertIn("T", payload["updated"])
         # The fixture memory has a broken reference, so the
         # command warns, like report does.
@@ -294,7 +294,7 @@ class WidgetScriptTests(WidgetFixture):
             'const SIGNAL_URL = "https://example.com/signal";',
             script,
         )
-        self.assertIn("musedoctor 2.1.1", script)
+        self.assertIn("musedoctor 2.2.0", script)
         # The face matches the HTML report: title, meter with the
         # percentage on top, byte counts, and the status band.
         self.assertIn("musedoctor 診断書", script)
@@ -330,16 +330,20 @@ class WidgetScriptTests(WidgetFixture):
         # top edge.  The generated script now pins the compact
         # dimensions: slim widget padding, a 72pt gauge, a 20pt
         # headline number, 30pt button stacks, and a one-line
-        # footnote -- about 145pt of content in total.
+        # footnote -- about 145pt of content in total.  Since
+        # 2.2.0 the gauge and the buttons take their dimensions
+        # as parameters (the small face passes smaller ones), so
+        # the medium dimensions are pinned at the call sites and
+        # the parameter defaults instead of literal Size calls.
         script = memory_doctor.render_widget_script(
             "https://example.com/status.json",
             "https://example.com/signal",
         )
         self.assertIn("setPadding(8, 14, 8, 14)", script)
-        self.assertIn("new Size(72, 72)", script)
-        self.assertIn("const S = 72", script)
+        self.assertIn("addGauge(row, pct, 72, 16, 8, 30, 8)", script)
+        self.assertIn("? dims.width : 158", script)
+        self.assertIn("? dims.height : 30", script)
         self.assertIn("Font.boldSystemFont(20)", script)
-        self.assertIn("new Size(158, 30)", script)
         self.assertIn("Font.systemFont(9)", script)
         # The oversized 2.1.0 dimensions are gone.
         self.assertNotIn("new Size(100, 100)", script)
@@ -388,6 +392,131 @@ class WidgetScriptTests(WidgetFixture):
                 ["--config", str(config_path), "widget-script"]
             )
         self.assertEqual(code, memory_doctor.EXIT_ERROR)
+
+
+class WidgetScriptSmallLayoutTests(WidgetFixture):
+    """2.2.0: the small (systemSmall) home-screen layout.
+
+    The owner keeps the widget at the small square size, where
+    the medium two-column face was clipped.  The contract under
+    test: the generated script branches on config.widgetFamily,
+    the small face is a centered single column that fits about
+    158x158pt (slim padding, a 60pt gauge, one usage line, the
+    status band, two 64x24pt buttons, no footnote), the small
+    detail view caps the candidate list at three, and the
+    button actions keep the same ids and meanings as the medium
+    face (only the drawing branches).
+    """
+
+    def render(self):
+        return memory_doctor.render_widget_script(
+            "https://example.com/status.json",
+            "https://example.com/signal",
+        )
+
+    @staticmethod
+    def section(script, start_marker, end_marker):
+        start = script.index(start_marker)
+        end = script.index(end_marker, start)
+        return script[start:end]
+
+    def test_script_branches_on_widget_family(self):
+        script = self.render()
+        self.assertIn(
+            'const isSmall = config.widgetFamily === "systemSmall";',
+            script,
+        )
+        self.assertIn("function buildFaceSmall", script)
+        self.assertIn("function buildDetailSmall", script)
+        self.assertIn(
+            "if (isSmall) buildFaceSmall(widget, data, state);", script
+        )
+        self.assertIn(
+            "if (isSmall) buildDetailSmall(widget, data, state);",
+            script,
+        )
+        # The medium builders stay the default for other sizes.
+        self.assertIn("else buildFace(widget, data, state);", script)
+        self.assertIn("else buildDetail(widget, data, state);", script)
+
+    def test_small_layout_dimensions(self):
+        # Height budget: padding 6 top/bottom leaves about
+        # 146pt of room in the 158pt widget; the face stacks
+        # title 15 + 3 + gauge 60 + 3 + usage 14 + 3 + band 17
+        # + 4 + buttons 24 = about 143pt.
+        script = self.render()
+        self.assertIn("setPadding(6, 12, 6, 12)", script)
+        self.assertIn(
+            "addGauge(gaugeRow, percentOf(d), 60, 14, 7, 25, 7)",
+            script,
+        )
+        self.assertIn(
+            "const dims = { width: 64, height: 24, fontSize: 10 };",
+            script,
+        )
+        self.assertIn("new Size(64, 24)", script)
+        face = self.section(
+            script, "function buildFaceSmall", "function buildDetailSmall"
+        )
+        # One usage line, total against budget, as specified.
+        self.assertIn(
+            'fmt(d.total_bytes) + " / " + fmt(d.budget_bytes) + " バイト"',
+            face,
+        )
+        self.assertIn("addStatusBand(bandRow, d, 10)", face)
+        # The small title is the bare tool name (no version or
+        # date line, which the size cannot afford).
+        title = self.section(
+            script, "function addTitleSmall", "function addButtonsSmall"
+        )
+        self.assertIn('addText("musedoctor")', title)
+        self.assertNotIn("診断書", title)
+
+    def test_small_layout_omits_the_footnote(self):
+        script = self.render()
+        face = self.section(
+            script, "function buildFaceSmall", "function buildDetailSmall"
+        )
+        self.assertNotIn("addFootnotes", face)
+        self.assertNotIn("対象", face)
+        detail = self.section(
+            script,
+            "function buildDetailSmall",
+            "// ----- main -----",
+        )
+        self.assertNotIn("addFootnotes", detail)
+        self.assertNotIn("対象", detail)
+
+    def test_small_detail_caps_candidates_and_shrinks_findings(self):
+        script = self.render()
+        detail = self.section(
+            script,
+            "function buildDetailSmall",
+            "// ----- main -----",
+        )
+        self.assertIn("items.slice(0, 3)", detail)
+        self.assertIn("items.length - 3", detail)
+        # Findings shrink to bare counts at this size.
+        self.assertIn(
+            '"参照切れ " + d.dead_refs + " 件 ／ 孤児 " + d.orphans + " 件"',
+            detail,
+        )
+
+    def test_small_buttons_keep_the_action_contract(self):
+        script = self.render()
+        buttons = self.section(
+            script, "function addButtonsSmall", "function buildFaceSmall"
+        )
+        # Same stacks-plus-setAction construction and the same
+        # ids as the medium face; the clear button exists only
+        # when candidates exist, a disabled band otherwise.
+        self.assertIn('"clear", false, dims, labelColor', buttons)
+        self.assertIn('"detail", true, dims', buttons)
+        self.assertIn("new Size(64, 24)", buttons)
+        # The small face has no footnote, so the clear-request
+        # record and a send error ride on the clear label.
+        self.assertIn("依頼済み", buttons)
+        self.assertIn("送信エラー", buttons)
 
 
 if __name__ == "__main__":

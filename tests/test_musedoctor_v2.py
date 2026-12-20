@@ -33,7 +33,7 @@ TODAY = date(2026, 12, 20)
 
 class RenameTests(unittest.TestCase):
     def test_tool_identity(self):
-        self.assertEqual(memory_doctor.TOOL_VERSION, "2.1.1")
+        self.assertEqual(memory_doctor.TOOL_VERSION, "2.2.0")
         self.assertEqual(
             memory_doctor.UPDATE_REPO, "yonetomo113/musedoctor"
         )
@@ -44,7 +44,7 @@ class RenameTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught:
                 memory_doctor.main(["--version"])
         self.assertEqual(caught.exception.code, 0)
-        self.assertIn("musedoctor 2.1.1", buffer.getvalue())
+        self.assertIn("musedoctor 2.2.0", buffer.getvalue())
 
     def test_data_format_strings_keep_the_old_name(self):
         # Memories and plans written by 1.x must stay readable:
@@ -501,7 +501,7 @@ class ReportTests(unittest.TestCase):
         data = memory_doctor.build_report_data(
             self.config, self.root, 260, TODAY
         )
-        self.assertEqual(data["tool_version"], "2.1.1")
+        self.assertEqual(data["tool_version"], "2.2.0")
         self.assertEqual(data["default_budget"], 260)
         self.assertEqual(len(data["items"]), 4)
         self.assertTrue(data["items"][0]["locked"])
@@ -545,7 +545,7 @@ class ReportTests(unittest.TestCase):
         output = Path(payload["output"])
         self.assertTrue(output.is_file())
         self.assertIn("musedoctor-report-2026-12-20.html", output.name)
-        self.assertEqual(payload["tool_version"], "2.1.1")
+        self.assertEqual(payload["tool_version"], "2.2.0")
         # The fixture memory is under the default budget but has a
         # broken reference, so the command warns.
         self.assertEqual(code, memory_doctor.EXIT_WARNING)

@@ -8,7 +8,7 @@ It checks memory files against configurable byte budgets, identifies potentially
 
 The tool uses Python 3's standard library only. It does not require external dependencies, API keys, network access, or external AI services.
 
-Release: 2.1.1
+Release: 2.2.0
 Internal development version: v8.3
 Plan file format version: 8
 
@@ -422,6 +422,8 @@ python3 memory_doctor.py widget-script --output musedoctor-widget.js
 `widget-status` writes the current memory state as JSON: the tool name and version, total bytes, budget, percentage, the move candidates (a count, plus each candidate's rank, section, size, and latest date), the candidate byte total, the broken-reference and orphan counts, and the update timestamp. Every number is computed by the same parts `report` uses (`build_report_data` and `widget_candidates`), with the same budget resolution (`--budget`, else `report.budget_bytes`, else 20,000) and the same exit-code rule, so the widget and the HTML report can never disagree. Candidate entries deliberately carry no title or text preview: the JSON is meant to be published at a URL, so it holds aggregate state only, never memory text.
 
 `widget-script` generates the Scriptable script with two URLs baked in, taken from the `widget` configuration section or the `--data-url` / `--signal-url` options: `data_url` (where the owner publishes the status JSON — any static URL) and `signal_url` (the endpoint that receives a clear request). Generating without a data URL is refused; a non-string or non-http(s) value is a configuration error. The script's face mirrors the HTML report: the "musedoctor 診断書" title with version and date, a circular meter with the percentage in the center (the native `addProgress` circular style where available, a drawn ring otherwise), the byte counts and status band, two buttons, and the target-file footnote. [詳細] (action id "detail") toggles an in-widget detail view — the candidate breakdown and findings — persisted in a FileManager state file. [お任せクリア] (action id "clear") appears as a button only when at least one candidate exists; tapping it POSTs `{"request": "clear", "candidates": N, "ts": ...}` to `signal_url` and records the request in the state file. With no candidates it renders as a disabled band, exactly as in the HTML report. If the fetch fails, the widget says so instead of showing stale numbers.
+
+The script branches on the widget size (`config.widgetFamily`): at the small square size (`systemSmall`, about 158×158pt) it draws a dedicated compact face — the tool name alone, a 60pt meter, one usage line (total / budget), the status band, and the two buttons side by side at 64×24pt, with no footnote — because the medium face was clipped at that size. The small detail view caps the candidate list at three plus the total, and the findings shrink to bare counts; the clear-request record and send errors ride on the [お任せクリア] button's own label, since the small face has no footnote line. Every other size keeps the layout above, and data loading, the state file, and the button actions (ids and meanings) are shared between the two faces.
 
 The tool itself never uploads anything and never receives the clear request: publishing the JSON and acting on a request are set up outside the tool. `update-check` remains the only command that uses the network.
 
@@ -1014,6 +1016,13 @@ To update by hand: with a git checkout, `git pull`. With a release download, rep
 Compatibility: as long as the plan file format version (`plan_version`, currently 8) does not change, plans, configuration, and data written by an older release keep working in a newer one. A change to the format version is always called out in the changelog.
 
 ⸻
+
+Version 2.2.0
+
+Version 2.2.0 adds a small-size layout to the generated widget script. It changes no safety behavior and no file formats; the plan file format remains version 8.
+
+1. The generated script branches on `config.widgetFamily`: `systemSmall` (about 158×158pt) gets a dedicated centered single-column face — the tool name, a 60pt circular meter, one usage line, the status band, and the two buttons side by side at 64×24pt, with no footnote — sized to about 143pt of content in about 146pt of room. Every other size keeps the medium layout. Only the drawing branches; data loading, the state file, and the button actions (ids "detail" / "clear" and their meanings) are shared.
+2. The small detail view lists at most three candidates plus the total, with the findings reduced to counts. With no footnote line, the clear-request record and send errors are shown on the [お任せクリア] button's own label ("依頼済み" / "送信エラー"); the button stays live and re-sends on another tap, as on the medium face.
 
 Version 2.1.1
 

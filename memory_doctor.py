@@ -169,7 +169,7 @@ EXIT_CONFLICT = 5
 EXIT_INTEGRITY = 6
 
 PLAN_VERSION = 8  # plan JSON format unchanged since memory-doctor 1.0
-TOOL_VERSION = "2.1.1"
+TOOL_VERSION = "2.2.0"
 # The on-disk formats keep the original "memory-doctor" name: plan
 # files, moves records, archive indexes, journals and the
 # memory-doctor-ref / memory-doctor-id / keep / allow markers all
@@ -8819,6 +8819,11 @@ render();
 #   clear request to the configured signal_url.  The widget never
 #   touches the memory files; a clear request is only a signal.
 #   What receives it and acts on it lives outside this tool.
+#   The script branches on config.widgetFamily (2.2.0): the
+#   systemSmall size gets its own compact face (the medium layout
+#   clipped at that size); every other size keeps the medium
+#   layout.  Only the drawing branches -- data loading, the
+#   state file, and the button actions are shared.
 #
 # Neither command modifies the memory: each writes only its own
 # output file (or standard output).  Neither uses the network:
@@ -8996,14 +9001,14 @@ function baseName(p) {
 }
 
 // ----- gauge -----
-function drawGaugeImage(pct) {
-  const S = 72, R = 30, CX = S / 2, CY = S / 2;
+function drawGaugeImage(pct, S, R, lineWidth) {
+  const CX = S / 2, CY = S / 2;
   const ctx = new DrawContext();
   ctx.size = new Size(S, S);
   ctx.opaque = false;
   ctx.respectScreenScale = true;
   ctx.setStrokeColor(new Color("#ffffff", 0.16));
-  ctx.setLineWidth(8);
+  ctx.setLineWidth(lineWidth);
   const ring = new Path();
   ring.addEllipse(new Rect(CX - R, CY - R, R * 2, R * 2));
   ctx.addPath(ring);
@@ -9011,7 +9016,7 @@ function drawGaugeImage(pct) {
   const frac = Math.max(0, Math.min(100, pct)) / 100;
   if (frac > 0) {
     ctx.setStrokeColor(pct > 100 ? new Color("#d64545") : new Color("#2e9e5b"));
-    ctx.setLineWidth(8);
+    ctx.setLineWidth(lineWidth);
     const arc = new Path();
     const steps = Math.max(2, Math.floor(72 * frac));
     for (let i = 0; i <= steps; i++) {
@@ -9025,22 +9030,25 @@ function drawGaugeImage(pct) {
   return ctx.getImage();
 }
 
-function addGauge(parent, pct) {
+function addGauge(parent, pct, size, fontSize, thickness, radius, lineWidth) {
   // Prefer the native circular progress (Scriptable with
   // addProgress); the percentage rides as content centered on
   // top of the ring. Fall back to a drawn ring with the
-  // percentage overlaid as the stack's centered content.
+  // percentage overlaid as the stack's centered content.  The
+  // dimensions are parameters so the small face can shrink the
+  // gauge; the medium face passes 72/16/8 (radius 30, line 8),
+  // the small face 60/14/7 (radius 25, line 7).
   try {
     if (typeof parent.addProgress !== "function") throw new Error("no addProgress");
     const gauge = parent.addProgress(Math.max(0, Math.min(100, pct)), {
       style: "circular",
       progressColor: pct > 100 ? new Color("#d64545") : new Color("#2e9e5b"),
       trackColor: new Color("#ffffff", 0.16),
-      thickness: 8,
+      thickness: thickness,
     });
-    gauge.size = new Size(72, 72);
+    gauge.size = new Size(size, size);
     const label = gauge.addText(pct + "%");
-    label.font = Font.boldSystemFont(16);
+    label.font = Font.boldSystemFont(fontSize);
     label.textColor = new Color("#f2f2f2");
     label.centerAlignText();
     return;
@@ -9048,13 +9056,13 @@ function addGauge(parent, pct) {
     // Fall through to the drawn gauge.
   }
   const stack = parent.addStack();
-  stack.size = new Size(72, 72);
-  stack.backgroundImage = drawGaugeImage(pct);
+  stack.size = new Size(size, size);
+  stack.backgroundImage = drawGaugeImage(pct, size, radius, lineWidth);
   stack.layoutHorizontally();
   stack.centerAlignContent();
   stack.addSpacer();
   const label = stack.addText(pct + "%");
-  label.font = Font.boldSystemFont(16);
+  label.font = Font.boldSystemFont(fontSize);
   label.textColor = new Color("#f2f2f2");
   stack.addSpacer();
 }
@@ -9072,16 +9080,22 @@ function addTitle(w, d) {
   meta.textColor = new Color("#f2f2f2", 0.6);
 }
 
-function addActionButton(row, title, id, bordered) {
+function addActionButton(row, title, id, bordered, dims, labelColor) {
   // A button built from a stack: the stack's contents are the
   // button's appearance (dark ground, white text, rounded
   // corners -- the HTML report's design), and setAction makes
   // the tap run the widget action with this id, read back from
   // args.widgetAction.id exactly as with addButton.  (The stock
   // addButton renders as a plain blue text link, which clashed
-  // with the report design.)
+  // with the report design.)  dims overrides the medium default
+  // size (158x30, 13pt) for the small face; labelColor overrides
+  // the label color (the small face shows the clear-request
+  // record on the clear button's own label).
+  const width = dims && dims.width ? dims.width : 158;
+  const height = dims && dims.height ? dims.height : 30;
+  const fontSize = dims && dims.fontSize ? dims.fontSize : 13;
   const btn = row.addStack();
-  btn.size = new Size(158, 30);
+  btn.size = new Size(width, height);
   btn.backgroundColor = new Color("#2c313a");
   btn.cornerRadius = 10;
   if (bordered) {
@@ -9092,12 +9106,28 @@ function addActionButton(row, title, id, bordered) {
   btn.centerAlignContent();
   btn.addSpacer();
   const label = btn.addText(title);
-  label.font = Font.boldSystemFont(13);
-  label.textColor = new Color("#f2f2f2");
+  label.font = Font.boldSystemFont(fontSize);
+  label.textColor = labelColor || new Color("#f2f2f2");
   label.centerAlignText();
   btn.addSpacer();
   btn.setAction(title, { id: id });
   return btn;
+}
+
+function addStatusBand(parent, d, fontSize) {
+  // The candidate band shared by both faces: amber with a
+  // count when candidates exist, dark red with the none-text
+  // otherwise.  (The small face has no room for the medium
+  // face's wording beyond this one line.)
+  const count = candidateCount(d);
+  const band = parent.addStack();
+  band.cornerRadius = 6;
+  band.setPadding(2, 7, 2, 7);
+  band.backgroundColor = count > 0 ? new Color("#5a3a14") : new Color("#3a2320");
+  const bandText = band.addText(count > 0 ? "移す候補 " + count + " 件" : "移す候補はありません");
+  bandText.font = Font.systemFont(fontSize);
+  bandText.textColor = count > 0 ? new Color("#f0b95a") : new Color("#e8a09a");
+  return band;
 }
 
 function addButtons(w, d, state) {
@@ -9162,7 +9192,7 @@ function buildFace(w, d, state) {
   const row = w.addStack();
   row.layoutHorizontally();
   row.centerAlignContent();
-  addGauge(row, pct);
+  addGauge(row, pct, 72, 16, 8, 30, 8);
   row.addSpacer(10);
   const col = row.addStack();
   col.layoutVertically();
@@ -9176,14 +9206,7 @@ function buildFace(w, d, state) {
   cap.font = Font.systemFont(11);
   cap.textColor = new Color("#f2f2f2", 0.75);
   col.addSpacer(3);
-  const count = candidateCount(d);
-  const band = col.addStack();
-  band.cornerRadius = 6;
-  band.setPadding(2, 7, 2, 7);
-  band.backgroundColor = count > 0 ? new Color("#5a3a14") : new Color("#3a2320");
-  const bandText = band.addText(count > 0 ? "移す候補 " + count + " 件" : "移す候補はありません");
-  bandText.font = Font.systemFont(11);
-  bandText.textColor = count > 0 ? new Color("#f0b95a") : new Color("#e8a09a");
+  addStatusBand(col, d, 11);
   w.addSpacer(6);
   addButtons(w, d, state);
   addFootnotes(w, d, state);
@@ -9236,6 +9259,144 @@ function buildDetail(w, d, state) {
   addFootnotes(w, d, state);
 }
 
+// ----- small face (systemSmall, about 158x158pt) -----
+// The medium layout is a wide two-column face; at the small
+// size its title, numbers, and buttons were clipped on a real
+// device.  The small face is a separate centered single column
+// that keeps only what the size can hold: the tool name, the
+// meter, one usage line, the status band, and the two buttons
+// side by side at a smaller size.  The footnote is omitted.
+// Data loading, the state file, and the action handling are
+// shared with the medium face -- only the drawing branches.
+function addTitleSmall(w) {
+  const row = w.addStack();
+  row.layoutHorizontally();
+  row.addSpacer();
+  const title = row.addText("musedoctor");
+  title.font = Font.boldSystemFont(12);
+  title.textColor = new Color("#f2f2f2");
+  title.centerAlignText();
+  row.addSpacer();
+}
+
+function addButtonsSmall(w, d, state) {
+  const row = w.addStack();
+  row.layoutHorizontally();
+  row.spacing = 6;
+  row.centerAlignContent();
+  // Inner width is 158 - 2*12 padding = 134pt; two buttons
+  // with 6pt between them get (134 - 6) / 2 = 64pt each.  At
+  // 10pt bold the longest label, [お任せクリア] (6 characters),
+  // needs about 60pt and fits.
+  const dims = { width: 64, height: 24, fontSize: 10 };
+  if (candidateCount(d) > 0) {
+    // The small face has no footnote line, so the clear-request
+    // record and a send error ride on the clear button's own
+    // label instead (the record is about this button).  The
+    // button stays live: tapping again re-sends the request
+    // and refreshes the record, exactly as on the medium face.
+    let label = "お任せクリア";
+    let labelColor = null;
+    if (state.clearError) {
+      label = "送信エラー";
+      labelColor = new Color("#e5534b");
+    } else if (state.clearRequestedAt) {
+      label = "依頼済み";
+      labelColor = new Color("#3fb96f");
+    }
+    addActionButton(row, label, "clear", false, dims, labelColor);
+  } else {
+    // No candidates: a disabled band, as on the medium face,
+    // sized to match the small buttons.
+    const off = row.addStack();
+    off.size = new Size(64, 24);
+    off.backgroundColor = new Color("#555555");
+    off.cornerRadius = 10;
+    off.layoutHorizontally();
+    off.centerAlignContent();
+    off.addSpacer();
+    const label = off.addText("お任せクリア");
+    label.font = Font.systemFont(10);
+    label.textColor = new Color("#cccccc");
+    label.centerAlignText();
+    off.addSpacer();
+  }
+  addActionButton(row, state.showDetail ? "閉じる" : "詳細", "detail", true, dims);
+}
+
+function buildFaceSmall(w, d, state) {
+  // Height budget (small widget, about 158pt tall, 6pt of
+  // padding top and bottom, so about 146pt of room): title 15
+  // + 3 + gauge 60 + 3 + usage 14 + 3 + status band 17 + 4 +
+  // buttons 24 = about 143pt of content.
+  addTitleSmall(w);
+  w.addSpacer(3);
+  const gaugeRow = w.addStack();
+  gaugeRow.layoutHorizontally();
+  gaugeRow.addSpacer();
+  addGauge(gaugeRow, percentOf(d), 60, 14, 7, 25, 7);
+  gaugeRow.addSpacer();
+  w.addSpacer(3);
+  const usage = w.addText(fmt(d.total_bytes) + " / " + fmt(d.budget_bytes) + " バイト");
+  usage.font = Font.systemFont(11);
+  usage.textColor = new Color("#f2f2f2", 0.9);
+  usage.centerAlignText();
+  w.addSpacer(3);
+  const bandRow = w.addStack();
+  bandRow.layoutHorizontally();
+  bandRow.addSpacer();
+  addStatusBand(bandRow, d, 10);
+  bandRow.addSpacer();
+  w.addSpacer(4);
+  addButtonsSmall(w, d, state);
+}
+
+function buildDetailSmall(w, d, state) {
+  // Same padding and room as the small face (about 146pt).
+  // Worst case: title 15 + 3 + head 14 + 2 + 3 candidate lines
+  // (13 each) 39 + overflow line 13 + sum 13 + findings 12 +
+  // 4 + buttons 24 = about 139pt.  The usage line is left out
+  // (the small face itself shows it); the findings shrink to
+  // bare counts.
+  addTitleSmall(w);
+  w.addSpacer(3);
+  const head = w.addText("詳細 — 移す候補");
+  head.font = Font.boldSystemFont(11);
+  head.textColor = new Color("#f2f2f2");
+  head.centerAlignText();
+  w.addSpacer(2);
+  const items = (d.candidates && d.candidates.items) || [];
+  if (items.length === 0) {
+    const t = w.addText("移す候補はありません");
+    t.font = Font.systemFont(10);
+    t.textColor = new Color("#f2f2f2", 0.8);
+  } else {
+    for (const c of items.slice(0, 3)) {
+      const line = w.addText(
+        c.rank + "位 [" + c.section + "] " + fmt(c.bytes) + " バイト" +
+        (c.latest ? "（最終 " + c.latest + "）" : "（日付なし）")
+      );
+      line.font = Font.systemFont(10);
+      line.textColor = new Color("#f2f2f2", 0.9);
+    }
+    if (items.length > 3) {
+      const more = w.addText("…ほか " + (items.length - 3) + " 件");
+      more.font = Font.systemFont(10);
+      more.textColor = new Color("#f2f2f2", 0.6);
+    }
+    const sum = w.addText("候補の合計 " + fmt(d.candidate_bytes) + " バイト");
+    sum.font = Font.systemFont(10);
+    sum.textColor = new Color("#f2f2f2", 0.8);
+  }
+  const findings = w.addText(
+    "参照切れ " + d.dead_refs + " 件 ／ 孤児 " + d.orphans + " 件"
+  );
+  findings.font = Font.systemFont(9);
+  findings.textColor = new Color("#f2f2f2", 0.8);
+  w.addSpacer(4);
+  addButtonsSmall(w, d, state);
+}
+
 // ----- main -----
 const state = loadState();
 const data = await loadData();
@@ -9278,27 +9439,37 @@ if (data && candidateCount(data) === 0 && state.clearRequestedAt) {
   saveState(state);
 }
 
+const isSmall = config.widgetFamily === "systemSmall";
+
 const widget = new ListWidget();
 widget.backgroundColor = new Color("#16181d");
-widget.setPadding(8, 14, 8, 14);
+if (isSmall) {
+  widget.setPadding(6, 12, 6, 12);
+} else {
+  widget.setPadding(8, 14, 8, 14);
+}
 widget.refreshAfterDate = new Date(Date.now() + 60 * 60 * 1000);
 
 if (!data) {
-  const title = widget.addText("musedoctor 診断書");
-  title.font = Font.boldSystemFont(13);
+  const title = widget.addText(isSmall ? "musedoctor" : "musedoctor 診断書");
+  title.font = Font.boldSystemFont(isSmall ? 12 : 13);
   title.textColor = new Color("#f2f2f2");
   widget.addSpacer(6);
   const t = widget.addText("データを取得できませんでした");
-  t.font = Font.systemFont(11);
+  t.font = Font.systemFont(isSmall ? 10 : 11);
   t.textColor = new Color("#f2f2f2", 0.7);
 } else if (state.showDetail) {
-  buildDetail(widget, data, state);
+  if (isSmall) buildDetailSmall(widget, data, state);
+  else buildDetail(widget, data, state);
 } else {
-  buildFace(widget, data, state);
+  if (isSmall) buildFaceSmall(widget, data, state);
+  else buildFace(widget, data, state);
 }
 
 if (config.runsInWidget) {
   Script.setWidget(widget);
+} else if (isSmall) {
+  await widget.presentSmall();
 } else {
   await widget.presentMedium();
 }
