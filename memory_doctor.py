@@ -169,7 +169,7 @@ EXIT_CONFLICT = 5
 EXIT_INTEGRITY = 6
 
 PLAN_VERSION = 8  # plan JSON format unchanged since memory-doctor 1.0
-TOOL_VERSION = "2.2.0"
+TOOL_VERSION = "2.2.1"
 # The on-disk formats keep the original "memory-doctor" name: plan
 # files, moves records, archive indexes, journals and the
 # memory-doctor-ref / memory-doctor-id / keep / allow markers all
@@ -8820,7 +8820,7 @@ render();
 #   touches the memory files; a clear request is only a signal.
 #   What receives it and acts on it lives outside this tool.
 #   The script branches on config.widgetFamily (2.2.0): the
-#   systemSmall size gets its own compact face (the medium layout
+#   the small size gets its own compact face (the medium layout
 #   clipped at that size); every other size keeps the medium
 #   layout.  Only the drawing branches -- data loading, the
 #   state file, and the button actions are shared.
@@ -9259,7 +9259,7 @@ function buildDetail(w, d, state) {
   addFootnotes(w, d, state);
 }
 
-// ----- small face (systemSmall, about 158x158pt) -----
+// ----- small face (Scriptable family "small", about 158x158pt) -----
 // The medium layout is a wide two-column face; at the small
 // size its title, numbers, and buttons were clipped on a real
 // device.  The small face is a separate centered single column
@@ -9439,7 +9439,7 @@ if (data && candidateCount(data) === 0 && state.clearRequestedAt) {
   saveState(state);
 }
 
-const isSmall = config.widgetFamily === "systemSmall";
+const isSmall = config.widgetFamily === "small" || config.widgetFamily === "systemSmall";
 
 const widget = new ListWidget();
 widget.backgroundColor = new Color("#16181d");

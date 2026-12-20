@@ -8,7 +8,7 @@ It checks memory files against configurable byte budgets, identifies potentially
 
 The tool uses Python 3's standard library only. It does not require external dependencies, API keys, network access, or external AI services.
 
-Release: 2.2.0
+Release: 2.2.1
 Internal development version: v8.3
 Plan file format version: 8
 
@@ -423,7 +423,7 @@ python3 memory_doctor.py widget-script --output musedoctor-widget.js
 
 `widget-script` generates the Scriptable script with two URLs baked in, taken from the `widget` configuration section or the `--data-url` / `--signal-url` options: `data_url` (where the owner publishes the status JSON — any static URL) and `signal_url` (the endpoint that receives a clear request). Generating without a data URL is refused; a non-string or non-http(s) value is a configuration error. The script's face mirrors the HTML report: the "musedoctor 診断書" title with version and date, a circular meter with the percentage in the center (the native `addProgress` circular style where available, a drawn ring otherwise), the byte counts and status band, two buttons, and the target-file footnote. [詳細] (action id "detail") toggles an in-widget detail view — the candidate breakdown and findings — persisted in a FileManager state file. [お任せクリア] (action id "clear") appears as a button only when at least one candidate exists; tapping it POSTs `{"request": "clear", "candidates": N, "ts": ...}` to `signal_url` and records the request in the state file. With no candidates it renders as a disabled band, exactly as in the HTML report. If the fetch fails, the widget says so instead of showing stale numbers.
 
-The script branches on the widget size (`config.widgetFamily`): at the small square size (`systemSmall`, about 158×158pt) it draws a dedicated compact face — the tool name alone, a 60pt meter, one usage line (total / budget), the status band, and the two buttons side by side at 64×24pt, with no footnote — because the medium face was clipped at that size. The small detail view caps the candidate list at three plus the total, and the findings shrink to bare counts; the clear-request record and send errors ride on the [お任せクリア] button's own label, since the small face has no footnote line. Every other size keeps the layout above, and data loading, the state file, and the button actions (ids and meanings) are shared between the two faces.
+The script branches on the widget size (`config.widgetFamily`): at the small square size (`small`, about 158×158pt) it draws a dedicated compact face — the tool name alone, a 60pt meter, one usage line (total / budget), the status band, and the two buttons side by side at 64×24pt, with no footnote — because the medium face was clipped at that size. The small detail view caps the candidate list at three plus the total, and the findings shrink to bare counts; the clear-request record and send errors ride on the [お任せクリア] button's own label, since the small face has no footnote line. Every other size keeps the layout above, and data loading, the state file, and the button actions (ids and meanings) are shared between the two faces.
 
 The tool itself never uploads anything and never receives the clear request: publishing the JSON and acting on a request are set up outside the tool. `update-check` remains the only command that uses the network.
 
@@ -1016,6 +1016,12 @@ To update by hand: with a git checkout, `git pull`. With a release download, rep
 Compatibility: as long as the plan file format version (`plan_version`, currently 8) does not change, plans, configuration, and data written by an older release keep working in a newer one. A change to the format version is always called out in the changelog.
 
 ⸻
+
+Version 2.2.1
+
+Version 2.2.1 fixes the generated widget script's small-size branch condition. It changes no safety behavior and no file formats; the plan file format remains version 8.
+
+1. The 2.2.0 script branched on `config.widgetFamily === "systemSmall"`, but Scriptable's documented values for `config.widgetFamily` are `small`, `medium`, `large`, `extraLarge`, and so on — `systemSmall` is never returned by Scriptable, so small widgets kept rendering the medium face (title, numbers, and buttons clipped, confirmed on a real device). The condition now accepts `small` (and `systemSmall`, defensively).
 
 Version 2.2.0
 

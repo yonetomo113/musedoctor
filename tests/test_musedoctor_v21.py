@@ -82,15 +82,15 @@ class WidgetFixture(unittest.TestCase):
 
 class WidgetStatusTests(WidgetFixture):
     def test_version_is_2_1_0(self):
-        self.assertEqual(memory_doctor.TOOL_VERSION, "2.2.0")
+        self.assertEqual(memory_doctor.TOOL_VERSION, "2.2.1")
 
     def test_status_shape(self):
         status = memory_doctor.build_widget_status(
             self.config, self.root, None, TODAY, UPDATED
         )
         self.assertEqual(status["tool"], "musedoctor")
-        self.assertEqual(status["version"], "2.2.0")
-        self.assertEqual(status["tool_version"], "2.2.0")
+        self.assertEqual(status["version"], "2.2.1")
+        self.assertEqual(status["tool_version"], "2.2.1")
         text = (self.root / "MEMORY.md").read_text(encoding="utf-8")
         self.assertEqual(
             status["total_bytes"], memory_doctor.byte_len(text)
@@ -179,7 +179,7 @@ class WidgetStatusTests(WidgetFixture):
             )
         payload = json.loads(buffer.getvalue())
         self.assertEqual(payload["tool"], "musedoctor")
-        self.assertEqual(payload["version"], "2.2.0")
+        self.assertEqual(payload["version"], "2.2.1")
         self.assertIn("T", payload["updated"])
         # The fixture memory has a broken reference, so the
         # command warns, like report does.
@@ -294,7 +294,7 @@ class WidgetScriptTests(WidgetFixture):
             'const SIGNAL_URL = "https://example.com/signal";',
             script,
         )
-        self.assertIn("musedoctor 2.2.0", script)
+        self.assertIn("musedoctor 2.2.1", script)
         # The face matches the HTML report: title, meter with the
         # percentage on top, byte counts, and the status band.
         self.assertIn("musedoctor 診断書", script)
@@ -423,7 +423,7 @@ class WidgetScriptSmallLayoutTests(WidgetFixture):
     def test_script_branches_on_widget_family(self):
         script = self.render()
         self.assertIn(
-            'const isSmall = config.widgetFamily === "systemSmall";',
+            'const isSmall = config.widgetFamily === "small" || config.widgetFamily === "systemSmall";',
             script,
         )
         self.assertIn("function buildFaceSmall", script)
