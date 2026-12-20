@@ -169,7 +169,7 @@ EXIT_CONFLICT = 5
 EXIT_INTEGRITY = 6
 
 PLAN_VERSION = 8  # plan JSON format unchanged since memory-doctor 1.0
-TOOL_VERSION = "2.0.0"
+TOOL_VERSION = "2.1.0"
 # The on-disk formats keep the original "memory-doctor" name: plan
 # files, moves records, archive indexes, journals and the
 # memory-doctor-ref / memory-doctor-id / keep / allow markers all
@@ -356,6 +356,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # and the widget lets the reader change the number live.
         "budget_bytes": 20000,
         "output": "reports/musedoctor-report-{date}.html",
+    },
+    # The home-screen widget (2.1.0): `widget-status` writes the
+    # memory state as JSON and `widget-script` generates the
+    # Scriptable (iPhone) script that displays it.  The tool itself
+    # never uploads anything: the owner publishes the status JSON
+    # at data_url (any static URL) and points signal_url at the
+    # endpoint that should receive a clear request when the
+    # widget's [お任せクリア] button is tapped.  Both default to
+    # empty (unset); widget-script refuses to generate a script
+    # without a data URL.
+    "widget": {
+        "data_url": "",
+        "signal_url": "",
     },
     # Claude Code auto-memory directories (2.0.0).  Discovery runs
     # only when a "claude_code" section is present in the effective
@@ -8788,6 +8801,470 @@ render();
 
 
 # ---------------------------------------------------------------------
+# widget-status / widget-script: the home-screen widget (2.1.0).
+#
+# `report` draws the diagnosis as an HTML page for a person at a
+# browser.  The widget commands package the same numbers for the
+# phone home screen:
+#
+# * widget-status computes the current memory state and writes it
+#   as JSON.  Every number comes from build_report_data() and
+#   widget_candidates() -- the exact parts `report` uses -- so the
+#   phone widget and the HTML diagnosis can never disagree.
+# * widget-script generates the Scriptable (iPhone) script the
+#   owner pastes once.  The script fetches the status JSON from
+#   the configured data_url, draws the same face as the HTML
+#   report (meter, byte counts, status band, two buttons), and --
+#   when [お任せクリア] is tapped and candidates exist -- POSTs a
+#   clear request to the configured signal_url.  The widget never
+#   touches the memory files; a clear request is only a signal.
+#   What receives it and acts on it lives outside this tool.
+#
+# Neither command modifies the memory: each writes only its own
+# output file (or standard output).  Neither uses the network:
+# publishing the status JSON at data_url is the owner's step.
+
+
+def widget_settings(
+    config: dict[str, Any],
+    data_url: Optional[str] = None,
+    signal_url: Optional[str] = None,
+) -> dict[str, str]:
+    """The effective widget URLs: command-line values win over the
+    "widget" configuration section.  data_url is required (the
+    widget has nothing to show without it); signal_url may be
+    empty, in which case the generated script says so when the
+    clear button is tapped.  A value of the wrong type, or one
+    that is not an http(s) URL, is a configuration error -- the
+    same fail-closed rule the other sections follow."""
+    section = _section_settings(config, "widget") or {}
+
+    def pick(override: Optional[str], key: str) -> str:
+        value = override if override is not None else section.get(key, "")
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError(
+                f'configuration "widget.{key}" must be a string; '
+                f"got {value!r}"
+            )
+        return value
+
+    resolved = {
+        "data_url": pick(data_url, "data_url"),
+        "signal_url": pick(signal_url, "signal_url"),
+    }
+    for key, value in resolved.items():
+        if value and not value.startswith(("https://", "http://")):
+            raise ValueError(
+                f'configuration "widget.{key}" must be an http(s) '
+                f"URL; got {value!r}"
+            )
+    if not resolved["data_url"]:
+        raise ValueError(
+            "widget-script needs a data URL: set widget.data_url "
+            "in the configuration or pass --data-url"
+        )
+    return resolved
+
+
+def build_widget_status(
+    config: dict[str, Any],
+    config_dir: Path,
+    budget_override: Optional[int],
+    today: date,
+    updated: str,
+) -> dict[str, Any]:
+    """The memory state as the JSON the home-screen widget reads.
+
+    Built entirely from build_report_data() plus a second pass of
+    widget_candidates() over its items, so every number matches
+    the HTML report at the same budget.  Candidate entries carry
+    only their rank, section, size, and latest date -- never a
+    title or a text preview: the status JSON is meant to be
+    published at a URL, so it holds aggregate state, not memory
+    text."""
+    data = build_report_data(config, config_dir, budget_override, today)
+    candidates = widget_candidates(data["items"], data["default_budget"])
+    total = data["total_bytes"]
+    budget = data["default_budget"]
+    return {
+        "tool": "musedoctor",
+        "version": TOOL_VERSION,
+        "tool_version": TOOL_VERSION,
+        "target": data["target"],
+        "total_bytes": total,
+        "budget_bytes": budget,
+        "percent": int(total * 100 / budget + 0.5),
+        "candidates": {
+            "count": len(candidates),
+            "items": [
+                {
+                    "rank": entry["rank"],
+                    "section": entry["section"],
+                    "bytes": entry["bytes"],
+                    "latest": entry["latest"],
+                }
+                for entry in candidates
+            ],
+        },
+        "candidate_bytes": sum(entry["bytes"] for entry in candidates),
+        "dead_refs": len(data["dead_refs"]),
+        "orphans": data["orphan_count"],
+        "updated": updated,
+    }
+
+
+def render_widget_script(data_url: str, signal_url: str) -> str:
+    """The Scriptable script with the two URLs baked in.  The URLs
+    are embedded as JSON string literals, so their quoting is never
+    ambiguous."""
+    script = WIDGET_SCRIPT_TEMPLATE
+    script = script.replace(
+        "/*__DATA_URL__*/",
+        json.dumps(data_url).replace("</", "<\\/"),
+    )
+    script = script.replace(
+        "/*__SIGNAL_URL__*/",
+        json.dumps(signal_url).replace("</", "<\\/"),
+    )
+    script = script.replace("/*__TOOL_VERSION__*/", TOOL_VERSION)
+    return script
+
+
+WIDGET_SCRIPT_TEMPLATE = r"""// musedoctor home-screen widget (Scriptable)
+// Generated by musedoctor widget-script (musedoctor /*__TOOL_VERSION__*/).
+// Paste this whole file into a Scriptable script named "musedoctor",
+// then place the Scriptable widget on the home screen and choose
+// this script. The widget reads the memory status JSON published
+// at DATA_URL; it never touches the memory files themselves.
+// [お任せクリア] posts a clear request to SIGNAL_URL -- receiving
+// and acting on that request is set up outside this script.
+
+const DATA_URL = /*__DATA_URL__*/;
+const SIGNAL_URL = /*__SIGNAL_URL__*/;
+
+const STATE_FILE = "musedoctor-widget-state.json";
+
+// ----- view state (detail toggle, clear-request record) -----
+function statePath() {
+  const fm = FileManager.local();
+  return fm.joinPath(fm.documentsDirectory(), STATE_FILE);
+}
+function loadState() {
+  try {
+    const fm = FileManager.local();
+    const path = statePath();
+    if (fm.fileExists(path)) {
+      const parsed = JSON.parse(fm.readString(path));
+      if (parsed && typeof parsed === "object") return parsed;
+    }
+  } catch (e) {}
+  return { showDetail: false, clearRequestedAt: null, clearCandidates: 0, clearError: null };
+}
+function saveState(state) {
+  try {
+    FileManager.local().writeString(statePath(), JSON.stringify(state));
+  } catch (e) {}
+}
+
+// ----- data -----
+async function loadData() {
+  try {
+    const req = new Request(DATA_URL);
+    req.timeoutInterval = 10;
+    return await req.loadJSON();
+  } catch (e) {
+    return null;
+  }
+}
+function candidateCount(d) {
+  return d && d.candidates && typeof d.candidates.count === "number"
+    ? d.candidates.count
+    : 0;
+}
+function percentOf(d) {
+  if (typeof d.percent === "number") return d.percent;
+  return Math.round(d.total_bytes / d.budget_bytes * 100);
+}
+function fmt(n) {
+  return Number(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+function baseName(p) {
+  const parts = String(p || "").split("/");
+  return parts[parts.length - 1] || "";
+}
+
+// ----- gauge -----
+function drawGaugeImage(pct) {
+  const S = 116, R = 46, CX = S / 2, CY = S / 2;
+  const ctx = new DrawContext();
+  ctx.size = new Size(S, S);
+  ctx.opaque = false;
+  ctx.respectScreenScale = true;
+  ctx.setStrokeColor(new Color("#ffffff", 0.16));
+  ctx.setLineWidth(11);
+  const ring = new Path();
+  ring.addEllipse(new Rect(CX - R, CY - R, R * 2, R * 2));
+  ctx.addPath(ring);
+  ctx.strokePath();
+  const frac = Math.max(0, Math.min(100, pct)) / 100;
+  if (frac > 0) {
+    ctx.setStrokeColor(pct > 100 ? new Color("#d64545") : new Color("#2e9e5b"));
+    ctx.setLineWidth(11);
+    const arc = new Path();
+    const steps = Math.max(2, Math.floor(72 * frac));
+    for (let i = 0; i <= steps; i++) {
+      const a = -Math.PI / 2 + (i / 72) * Math.PI * 2;
+      const x = CX + R * Math.cos(a), y = CY + R * Math.sin(a);
+      if (i === 0) arc.move(new Point(x, y)); else arc.addLine(new Point(x, y));
+    }
+    ctx.addPath(arc);
+    ctx.strokePath();
+  }
+  return ctx.getImage();
+}
+
+function addGauge(parent, pct) {
+  // Prefer the native circular progress (Scriptable with
+  // addProgress); the percentage rides as content centered on
+  // top of the ring. Fall back to a drawn ring with the
+  // percentage overlaid as the stack's centered content.
+  try {
+    if (typeof parent.addProgress !== "function") throw new Error("no addProgress");
+    const gauge = parent.addProgress(Math.max(0, Math.min(100, pct)), {
+      style: "circular",
+      progressColor: pct > 100 ? new Color("#d64545") : new Color("#2e9e5b"),
+      trackColor: new Color("#ffffff", 0.16),
+      thickness: 10,
+    });
+    gauge.size = new Size(100, 100);
+    const label = gauge.addText(pct + "%");
+    label.font = Font.boldSystemFont(20);
+    label.textColor = new Color("#f2f2f2");
+    label.centerAlignText();
+    return;
+  } catch (e) {
+    // Fall through to the drawn gauge.
+  }
+  const stack = parent.addStack();
+  stack.size = new Size(100, 100);
+  stack.backgroundImage = drawGaugeImage(pct);
+  stack.layoutHorizontally();
+  stack.centerAlignContent();
+  stack.addSpacer();
+  const label = stack.addText(pct + "%");
+  label.font = Font.boldSystemFont(20);
+  label.textColor = new Color("#f2f2f2");
+  stack.addSpacer();
+}
+
+// ----- shared rows -----
+function addTitle(w, d) {
+  const row = w.addStack();
+  row.layoutHorizontally();
+  row.bottomAlignContent();
+  const title = row.addText("musedoctor 診断書");
+  title.font = Font.boldSystemFont(14);
+  title.textColor = new Color("#f2f2f2");
+  const meta = row.addText("  musedoctor " + d.version + " / " + String(d.updated || "").slice(0, 10));
+  meta.font = Font.systemFont(11);
+  meta.textColor = new Color("#f2f2f2", 0.6);
+}
+
+function addButtons(w, d, state) {
+  const row = w.addStack();
+  row.layoutHorizontally();
+  row.spacing = 10;
+  row.centerAlignContent();
+  if (candidateCount(d) > 0) {
+    row.addButton("お任せクリア", { id: "clear" });
+  } else {
+    // No candidates: the clear button is shown disabled, exactly
+    // as in the HTML report -- a band that cannot be tapped.
+    const off = row.addStack();
+    off.backgroundColor = new Color("#555555");
+    off.cornerRadius = 10;
+    off.setPadding(8, 16, 8, 16);
+    const label = off.addText("お任せクリア");
+    label.font = Font.systemFont(14);
+    label.textColor = new Color("#cccccc");
+  }
+  row.addSpacer();
+  row.addButton(state.showDetail ? "閉じる" : "詳細", { id: "detail" });
+}
+
+function addFootnotes(w, d, state) {
+  if (state.clearRequestedAt) {
+    w.addSpacer(6);
+    const t = w.addText("クリア依頼済み（" + String(state.clearRequestedAt).slice(0, 16).replace("T", " ") + "）");
+    t.font = Font.systemFont(10);
+    t.textColor = new Color("#3fb96f");
+  }
+  if (state.clearError) {
+    w.addSpacer(6);
+    const t = w.addText(state.clearError);
+    t.font = Font.systemFont(10);
+    t.textColor = new Color("#e5534b");
+  }
+  w.addSpacer(6);
+  const note = w.addText("対象: " + baseName(d.target));
+  note.font = Font.systemFont(10);
+  note.textColor = new Color("#f2f2f2", 0.5);
+}
+
+// ----- face -----
+function buildFace(w, d, state) {
+  addTitle(w, d);
+  w.addSpacer(8);
+  const pct = percentOf(d);
+  const row = w.addStack();
+  row.layoutHorizontally();
+  row.centerAlignContent();
+  addGauge(row, pct);
+  row.addSpacer(12);
+  const col = row.addStack();
+  col.layoutVertically();
+  const lbl = col.addText("メモリ使用量");
+  lbl.font = Font.systemFont(12);
+  lbl.textColor = new Color("#f2f2f2", 0.75);
+  const big = col.addText(fmt(d.total_bytes) + " バイト");
+  big.font = Font.boldSystemFont(24);
+  big.textColor = new Color("#f2f2f2");
+  const cap = col.addText("上限 " + fmt(d.budget_bytes) + " バイト");
+  cap.font = Font.systemFont(12);
+  cap.textColor = new Color("#f2f2f2", 0.75);
+  col.addSpacer(4);
+  const count = candidateCount(d);
+  const band = col.addStack();
+  band.cornerRadius = 6;
+  band.setPadding(3, 8, 3, 8);
+  band.backgroundColor = count > 0 ? new Color("#5a3a14") : new Color("#3a2320");
+  const bandText = band.addText(count > 0 ? "移す候補 " + count + " 件" : "移す候補はありません");
+  bandText.font = Font.systemFont(12);
+  bandText.textColor = count > 0 ? new Color("#f0b95a") : new Color("#e8a09a");
+  w.addSpacer(10);
+  addButtons(w, d, state);
+  addFootnotes(w, d, state);
+}
+
+// ----- detail layer -----
+function buildDetail(w, d, state) {
+  addTitle(w, d);
+  w.addSpacer(6);
+  const head = w.addText("詳細 — 移す候補と所見");
+  head.font = Font.boldSystemFont(12);
+  head.textColor = new Color("#f2f2f2");
+  w.addSpacer(4);
+  const items = (d.candidates && d.candidates.items) || [];
+  if (items.length === 0) {
+    const t = w.addText("移す候補はありません");
+    t.font = Font.systemFont(11);
+    t.textColor = new Color("#f2f2f2", 0.8);
+  } else {
+    for (const c of items.slice(0, 8)) {
+      const line = w.addText(
+        c.rank + "位 [" + c.section + "] " + fmt(c.bytes) + " バイト" +
+        (c.latest ? "（最終 " + c.latest + "）" : "（日付なし）")
+      );
+      line.font = Font.systemFont(11);
+      line.textColor = new Color("#f2f2f2", 0.9);
+    }
+    if (items.length > 8) {
+      const more = w.addText("…ほか " + (items.length - 8) + " 件");
+      more.font = Font.systemFont(11);
+      more.textColor = new Color("#f2f2f2", 0.6);
+    }
+    const sum = w.addText("候補の合計 " + fmt(d.candidate_bytes) + " バイト");
+    sum.font = Font.systemFont(11);
+    sum.textColor = new Color("#f2f2f2", 0.8);
+  }
+  w.addSpacer(4);
+  const findings = w.addText(
+    "参照切れ " + d.dead_refs + " 件 / どこからも参照されていない詳細ファイル " + d.orphans + " 件"
+  );
+  findings.font = Font.systemFont(11);
+  findings.textColor = new Color("#f2f2f2", 0.8);
+  const usage = w.addText(
+    "使用量 " + fmt(d.total_bytes) + " / 上限 " + fmt(d.budget_bytes) + " バイト（" + percentOf(d) + "%）"
+  );
+  usage.font = Font.systemFont(11);
+  usage.textColor = new Color("#f2f2f2", 0.8);
+  w.addSpacer(8);
+  addButtons(w, d, state);
+  addFootnotes(w, d, state);
+}
+
+// ----- main -----
+const state = loadState();
+const data = await loadData();
+const widgetAction = args.widgetAction;
+const actionId = widgetAction && widgetAction.id ? String(widgetAction.id) : null;
+
+if (actionId === "detail") {
+  state.showDetail = !state.showDetail;
+  saveState(state);
+}
+
+if (actionId === "clear" && data && candidateCount(data) > 0) {
+  if (SIGNAL_URL) {
+    try {
+      const req = new Request(SIGNAL_URL);
+      req.method = "POST";
+      req.headers = { "Content-Type": "application/json" };
+      req.body = JSON.stringify({
+        request: "clear",
+        candidates: candidateCount(data),
+        ts: new Date().toISOString(),
+      });
+      await req.loadString();
+      state.clearRequestedAt = new Date().toISOString();
+      state.clearCandidates = candidateCount(data);
+      state.clearError = null;
+    } catch (e) {
+      state.clearError = "クリア依頼を送信できませんでした";
+    }
+  } else {
+    state.clearError = "クリア依頼の送信先（signal_url）が未設定です";
+  }
+  saveState(state);
+}
+
+// A recorded request is moot once no candidates remain.
+if (data && candidateCount(data) === 0 && state.clearRequestedAt) {
+  state.clearRequestedAt = null;
+  state.clearCandidates = 0;
+  saveState(state);
+}
+
+const widget = new ListWidget();
+widget.backgroundColor = new Color("#16181d");
+widget.refreshAfterDate = new Date(Date.now() + 60 * 60 * 1000);
+
+if (!data) {
+  const title = widget.addText("musedoctor 診断書");
+  title.font = Font.boldSystemFont(14);
+  title.textColor = new Color("#f2f2f2");
+  widget.addSpacer(8);
+  const t = widget.addText("データを取得できませんでした");
+  t.font = Font.systemFont(12);
+  t.textColor = new Color("#f2f2f2", 0.7);
+} else if (state.showDetail) {
+  buildDetail(widget, data, state);
+} else {
+  buildFace(widget, data, state);
+}
+
+if (config.runsInWidget) {
+  Script.setWidget(widget);
+} else {
+  await widget.presentMedium();
+}
+Script.complete();
+"""
+
+
+# ---------------------------------------------------------------------
 # update-check: the only network path in this tool.
 #
 # Everything in this section exists solely for the update-check
@@ -9237,6 +9714,51 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="emit JSON summary"
     )
 
+    widget_status_parser = subparsers.add_parser(
+        "widget-status",
+        help="write the current memory state as the JSON the "
+        "home-screen widget reads (every number computed by the "
+        "same parts report uses, so the two can never disagree); "
+        "changes no memory files",
+    )
+    widget_status_parser.add_argument(
+        "--output",
+        help="JSON output path, or '-' for standard output "
+        "(the default)",
+    )
+    widget_status_parser.add_argument(
+        "--budget",
+        type=int,
+        default=None,
+        help="budget in bytes, resolved exactly as in report "
+        "(default: the report.budget_bytes setting, else 20000)",
+    )
+
+    widget_script_parser = subparsers.add_parser(
+        "widget-script",
+        help="generate the Scriptable (iPhone) home-screen widget "
+        "script with the widget data/signal URLs baked in; the "
+        "script displays the JSON written by widget-status and "
+        "posts a clear request when its button is tapped",
+    )
+    widget_script_parser.add_argument(
+        "--data-url",
+        help="URL of the published widget-status JSON "
+        "(default: the widget.data_url setting; required from "
+        "one of the two)",
+    )
+    widget_script_parser.add_argument(
+        "--signal-url",
+        help="URL that receives the clear request when the "
+        "widget's clear button is tapped (default: the "
+        "widget.signal_url setting; may be empty)",
+    )
+    widget_script_parser.add_argument(
+        "--output",
+        help="script output path, or '-' for standard output "
+        "(the default)",
+    )
+
     update_parser = subparsers.add_parser(
         "update-check",
         help="check GitHub for a newer musedoctor release (the "
@@ -9385,6 +9907,80 @@ def main(argv: Optional[list[str]] = None) -> int:
                 or data["dead_refs"]
                 else EXIT_OK
             )
+
+        if args.command == "widget-status":
+            now = datetime.now().astimezone()
+            status = build_widget_status(
+                config,
+                config_dir,
+                args.budget,
+                today,
+                now.isoformat(timespec="seconds"),
+            )
+            payload = json.dumps(status, ensure_ascii=False, indent=2)
+            if not args.output or args.output == "-":
+                print(payload)
+            else:
+                output_path = resolve_path(args.output, config_dir)
+                if output_path.resolve() in guarded_plan_output_paths(
+                    config, config_dir
+                ):
+                    raise AbortError(
+                        f"refusing to write the widget status over "
+                        f"a protected path: {output_path}"
+                    )
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_private(
+                    output_path, (payload + "\n").encode("utf-8")
+                )
+                print(f"Muse Doctor — widget-status ({TOOL_VERSION})")
+                print(f"Widget status written: {output_path}")
+                print(
+                    f"Memory: {status['total_bytes']} bytes "
+                    f"(budget {status['budget_bytes']}); "
+                    f"move candidates: "
+                    f"{status['candidates']['count']} "
+                    f"({status['candidate_bytes']} bytes); "
+                    f"broken references: {status['dead_refs']}; "
+                    f"orphan detail files: {status['orphans']}"
+                )
+            return (
+                EXIT_WARNING
+                if status["total_bytes"] > status["budget_bytes"]
+                or status["dead_refs"]
+                else EXIT_OK
+            )
+
+        if args.command == "widget-script":
+            settings = widget_settings(
+                config, args.data_url, args.signal_url
+            )
+            script = render_widget_script(
+                settings["data_url"], settings["signal_url"]
+            )
+            if not args.output or args.output == "-":
+                print(script, end="")
+            else:
+                output_path = resolve_path(args.output, config_dir)
+                if output_path.resolve() in guarded_plan_output_paths(
+                    config, config_dir
+                ):
+                    raise AbortError(
+                        f"refusing to write the widget script over "
+                        f"a protected path: {output_path}"
+                    )
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_private(
+                    output_path, script.encode("utf-8")
+                )
+                print(f"Muse Doctor — widget-script ({TOOL_VERSION})")
+                print(f"Widget script written: {output_path}")
+                print(
+                    "Paste the whole file into a Scriptable script "
+                    'named "musedoctor", then add the Scriptable '
+                    "widget to the home screen and choose it."
+                )
+            return EXIT_OK
 
         if args.command == "apply":
             try:

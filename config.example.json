@@ -85,6 +85,10 @@
     "budget_bytes": 20000,
     "output": "reports/musedoctor-report-{date}.html"
   },
+  "widget": {
+    "data_url": "",
+    "signal_url": ""
+  },
   "claude_code": {
     "projects_dir": "~/.claude/projects",
     "memory_dirs": []

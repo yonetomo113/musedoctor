@@ -214,6 +214,8 @@ python3 memory_doctor.py unlock        # ロックファイルの中身を表示
 python3 memory_doctor.py unlock --yes  # ロックファイルを削除する（生存中プロセスのものは拒否）
 python3 memory_doctor.py unlock --force --yes  # ロックファイルを強制解除する
 python3 memory_doctor.py report        # 診断書（単一HTML）を reports/ へ書き出す（メモリは変更しない）
+python3 memory_doctor.py widget-status # ウィジェット用の状態 JSON を標準出力へ出す（メモリは変更しない）
+python3 memory_doctor.py widget-script # Scriptable（iPhone）用ウィジェットスクリプトを生成する
 python3 memory_doctor.py --version     # 版を表示する
 python3 memory_doctor.py update-check  # GitHub の最新リリースを確認する（通信するのはこのコマンドだけ。既定は知らせるだけ）
 ```
@@ -281,6 +283,20 @@ python3 memory_doctor.py overflow-plan --output -   # 標準出力
 表の顔はウィジェット寸法で、円形メーター＋現在のサイズと上限＋【お任せクリア】【詳細】の2ボタンだけです。【詳細】を開くと、上限スライダー（変えると候補がその場で変わります）＋項目表＋その他の所見（参照切れ、詳細ファイル・日次ログの件数、どこからも参照されていない詳細ファイル）が出ます。
 
 候補は意味判断なしの機械計算です。残す優先度は「固定（保護セクション・保持マーカーなど `overflow_plan` と同じ保護規則）→ 新しい順 → 小さい順」で、上限に収まらない分が古い順に「移す推奨 1位・2位…」として既定でチェックが入ります。上限の初期値は設定 `report.budget_bytes`（既定 20,000 バイト）で、`--budget` でも変えられます。ボタンが作る計画ファイルは、項目 ID を含む**選択の記録**であり、適用計画ではありません。実際の移動は従来どおり `overflow-plan` → `apply` の経路で行います。`--output -` で標準出力へ出せます。本体ファイルなど保護対象のパスへの上書きは拒否します。
+
+### `widget-status`（2.1.0 で追加）
+
+現在のメモリ状態を、iPhone のホーム画面ウィジェットが読む JSON として書き出します。メモリファイルは変更しません。既定では標準出力へ出し、`--output` でファイルにも書けます（本体など保護対象パスへの上書きは拒否します）。
+
+項目は、道具名・版、合計バイト、予算、パーセント、移す候補（件数と、各候補の順位・セクション・バイト数・最新の日付）、候補の合計バイト、参照切れ件数、孤児件数、更新時刻です。計算は `report` と共通の部品で行い、予算の解決（`--budget` > `report.budget_bytes` > 既定 20,000）と終了コードの規則も同じなので、診断書と数字がズレることはありません。候補の項目に題名や本文のプレビューは入れません。この JSON は URL で公開される前提なので、載せるのは集計だけです。
+
+### `widget-script`（2.1.0 で追加）
+
+Scriptable（iPhone）へ貼るホーム画面ウィジェット用スクリプトを生成します。メモリファイルは変更しません。設定の `widget` セクション（または引数 `--data-url`／`--signal-url`）から、状態 JSON の場所（data_url）とクリア依頼の送信先（signal_url）を受け取り、生成スクリプトに埋め込みます。data_url が未設定の場合は生成を拒否し、型の違う値や http(s) でない値は設定エラーになります。signal_url は空でも生成でき、その場合はボタン押下時に「未設定」と表示します。
+
+生成スクリプトのデザインは診断書 HTML と揃えています。1段目は「musedoctor 診断書」＋版と日付、2段目は左に円形メーター（中央に％。`ListWidget.addProgress` の circular が使える環境ではそれを使い、無ければ描画に切り替えます）＋右に「メモリ使用量」・大数字のバイト数・「上限 N バイト」・状態帯（候補なしは「移す候補はありません」、候補ありは「移す候補 N 件」）、3段目にボタン2つ、最下段に対象ファイル名の脚注です。【詳細】（id: "detail"）はウィジェット内で詳細表示（候補の内訳一覧と所見）に切り替わり、表示状態は FileManager の状態ファイルに保存されます（もう一度押すと通常表示に戻ります）。【お任せクリア】（id: "clear"）は候補が1件以上あるときだけボタンになり、押すと signal_url へクリア依頼（`{"request": "clear", "candidates": N, "ts": ...}`）を POST し、「依頼済み＋時刻」を記録して表示します。候補0件のときは、診断書 HTML で無効表示になるのと同じく、押せない見た目の帯として出します。データ取得に失敗したときは前回値ではなく「データを取得できませんでした」と表示します。
+
+道具自身は通信しません。状態 JSON の公開（data_url への配置）と、クリア依頼の受け取り・実行は、道具の外の仕組みの担当です。通信するコマンドは従来どおり `update-check` だけです。
 
 ### `stale`
 
@@ -399,7 +415,7 @@ python3 memory_doctor.py overflow-plan --output -   # 標準出力
 
 ### `update-check`
 
-GitHub の最新リリースを確認し、現在の版（`--version` で表示される `TOOL_VERSION`）と比べます。**通信するのはこのコマンドだけで、他のコマンド（check／report／stale／overflow-plan／apply／restore／repair／unlock）は一切通信しません。** 確認の後にどうするかは設定 `update.mode` で本人が選びます（既定は `notify`）。
+GitHub の最新リリースを確認し、現在の版（`--version` で表示される `TOOL_VERSION`）と比べます。**通信するのはこのコマンドだけで、他のコマンド（check／report／widget-status／widget-script／stale／overflow-plan／apply／restore／repair／unlock）は一切通信しません。** 確認の後にどうするかは設定 `update.mode` で本人が選びます（既定は `notify`）。
 
 - `off`：確認自体をしません。設定が off である旨を表示して終わります（何も取得しません）。
 - `notify`（既定）：新しい版があれば、版番号とリリースページの URL を知らせるだけです。ダウンロードも変更もしません。

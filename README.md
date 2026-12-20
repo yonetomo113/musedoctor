@@ -8,7 +8,7 @@ It checks memory files against configurable byte budgets, identifies potentially
 
 The tool uses Python 3's standard library only. It does not require external dependencies, API keys, network access, or external AI services.
 
-Release: 2.0.0
+Release: 2.1.0
 Internal development version: v8.3
 Plan file format version: 8
 
@@ -32,6 +32,8 @@ What it does
 |---|---|---|
 | check | Check file sizes, references, and integrity | No |
 | report | Write the single-file HTML diagnosis report (widget face + detail layer) | Report file only |
+| widget-status | Write the memory state as the JSON the home-screen widget reads | Output file only |
+| widget-script | Generate the Scriptable (iPhone) home-screen widget script | Output file only |
 | stale | Identify potentially outdated entries | No |
 | overflow-plan | Generate a proposed move plan | Plan file only |
 | apply | Move selected entries to detail files | Only with --yes |
@@ -406,6 +408,22 @@ python3 memory_doctor.py report
 `report` writes one self-contained HTML file (no external assets, no network) — by default `reports/musedoctor-report-<date>.html`, configurable as `report.output`. Its face is a widget: a circular meter, the current size against the budget, and two buttons — [お任せクリア] (accept the recommended move candidates) and [詳細] (open the detail layer). The detail layer has a budget slider (changing it recomputes the candidates on the spot), the full item table, and the other findings (broken references, detail-file and daily-log counts, unreferenced detail files).
 
 Candidates are computed mechanically, never by meaning: keep priority is locked items first (protected sections, keep markers, and the other `overflow_plan` protections — the same rules overflow-plan uses), then the newest items, then the smallest; whatever does not fit the budget becomes a move candidate, ranked oldest first and pre-checked. The budget starts at `report.budget_bytes` (default 20,000) or `--budget`. The plan the buttons produce is a record of the selection (with item IDs); it is not an apply plan and changes nothing. The actual moves still run through the reviewed `overflow-plan` → `apply` path. `--output -` prints the HTML to standard output instead of writing a file, and the command refuses to write over the memory file or other protected paths.
+
+The home-screen widget (2.1.0)
+
+Two commands package the same diagnosis for an iPhone home-screen widget (via the Scriptable app):
+
+```bash
+python3 memory_doctor.py widget-status                 # JSON to standard output
+python3 memory_doctor.py widget-status --output status.json
+python3 memory_doctor.py widget-script --output musedoctor-widget.js
+```
+
+`widget-status` writes the current memory state as JSON: the tool name and version, total bytes, budget, percentage, the move candidates (a count, plus each candidate's rank, section, size, and latest date), the candidate byte total, the broken-reference and orphan counts, and the update timestamp. Every number is computed by the same parts `report` uses (`build_report_data` and `widget_candidates`), with the same budget resolution (`--budget`, else `report.budget_bytes`, else 20,000) and the same exit-code rule, so the widget and the HTML report can never disagree. Candidate entries deliberately carry no title or text preview: the JSON is meant to be published at a URL, so it holds aggregate state only, never memory text.
+
+`widget-script` generates the Scriptable script with two URLs baked in, taken from the `widget` configuration section or the `--data-url` / `--signal-url` options: `data_url` (where the owner publishes the status JSON — any static URL) and `signal_url` (the endpoint that receives a clear request). Generating without a data URL is refused; a non-string or non-http(s) value is a configuration error. The script's face mirrors the HTML report: the "musedoctor 診断書" title with version and date, a circular meter with the percentage in the center (the native `addProgress` circular style where available, a drawn ring otherwise), the byte counts and status band, two buttons, and the target-file footnote. [詳細] (action id "detail") toggles an in-widget detail view — the candidate breakdown and findings — persisted in a FileManager state file. [お任せクリア] (action id "clear") appears as a button only when at least one candidate exists; tapping it POSTs `{"request": "clear", "candidates": N, "ts": ...}` to `signal_url` and records the request in the state file. With no candidates it renders as a disabled band, exactly as in the HTML report. If the fetch fails, the widget says so instead of showing stale numbers.
+
+The tool itself never uploads anything and never receives the clear request: publishing the JSON and acting on a request are set up outside the tool. `update-check` remains the only command that uses the network.
 
 Exit codes
 
@@ -847,6 +865,7 @@ Important configuration fields:
 | update.mode | How update-check reacts to a newer release: off / notify (default) / auto |
 | links | Reference-hygiene checks: general_references / index_drift / orphan_files (all default true), index_files (extra INDEX.md paths) |
 | report | HTML report: budget_bytes (default 20000) and output path template |
+| widget | Home-screen widget: data_url (where the widget-status JSON is published) and signal_url (clear-request endpoint) |
 | claude_code | Claude Code memory checks: projects_dir (default ~/.claude/projects) and memory_dirs (extra directories) |
 
 Memory budget
@@ -978,7 +997,7 @@ Check whether a newer release exists:
 python3 memory_doctor.py update-check
 ```
 
-`update-check` is the only command that uses the network. Every other command (check, report, stale, overflow-plan, apply, restore, repair, unlock) works entirely offline, exactly as before.
+`update-check` is the only command that uses the network. Every other command (check, report, widget-status, widget-script, stale, overflow-plan, apply, restore, repair, unlock) works entirely offline, exactly as before.
 
 What update-check does after the check is the owner's choice, set as `update.mode` in the configuration:
 
@@ -995,6 +1014,13 @@ To update by hand: with a git checkout, `git pull`. With a release download, rep
 Compatibility: as long as the plan file format version (`plan_version`, currently 8) does not change, plans, configuration, and data written by an older release keep working in a newer one. A change to the format version is always called out in the changelog.
 
 ⸻
+
+Version 2.1.0
+
+Version 2.1.0 adds the home-screen widget commands. It changes no safety behavior and no file formats; the plan file format remains version 8.
+
+1. New command `widget-status`: the memory state as JSON for the phone widget, computed by the same parts as `report` so the numbers always match. Candidates carry rank, section, size, and latest date only — no memory text, because the JSON is published at a URL.
+2. New command `widget-script`: generates the Scriptable (iPhone) script with the configured `widget.data_url` / `widget.signal_url` baked in. The face mirrors the HTML report; [詳細] toggles an in-widget detail view (state kept in a FileManager file), and [お任せクリア] — a real button only when candidates exist, a disabled band otherwise — POSTs a clear request to `signal_url` and records it. Publishing the JSON and acting on requests stay outside the tool.
 
 Version 2.0.0
 
