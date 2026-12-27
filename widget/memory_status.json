@@ -1,0 +1,17 @@
+{
+  "tool": "musedoctor",
+  "version": "2.2.1",
+  "tool_version": "2.2.1",
+  "target": "/home/hatch/MEMORY.md",
+  "total_bytes": 8431,
+  "budget_bytes": 20000,
+  "percent": 42,
+  "candidates": {
+    "count": 0,
+    "items": []
+  },
+  "candidate_bytes": 0,
+  "dead_refs": 0,
+  "orphans": 0,
+  "updated": "2026-12-27T19:43:27+09:00"
+}
