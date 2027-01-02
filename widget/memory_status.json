@@ -4,8 +4,8 @@
   "tool_version": "2.2.1",
   "target": "/home/hatch/MEMORY.md",
   "total_bytes": 44770,
-  "budget_bytes": 20000,
-  "percent": 224,
+  "budget_bytes": 15000,
+  "percent": 298,
   "candidates": {
     "count": 14,
     "items": [
@@ -98,5 +98,5 @@
   "candidate_bytes": 3674,
   "dead_refs": 1,
   "orphans": 0,
-  "updated": "2027-01-02T22:31:30+09:00"
+  "updated": "2027-01-02T22:39:54+09:00"
 }
