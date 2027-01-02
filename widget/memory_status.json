@@ -3,15 +3,100 @@
   "version": "2.2.1",
   "tool_version": "2.2.1",
   "target": "/home/hatch/MEMORY.md",
-  "total_bytes": 8431,
+  "total_bytes": 44770,
   "budget_bytes": 20000,
-  "percent": 42,
+  "percent": 224,
   "candidates": {
-    "count": 0,
-    "items": []
+    "count": 14,
+    "items": [
+      {
+        "rank": 1,
+        "section": "Detail Files",
+        "bytes": 214,
+        "latest": "2026-12-25"
+      },
+      {
+        "rank": 2,
+        "section": "Facts",
+        "bytes": 597,
+        "latest": "2026-12-27"
+      },
+      {
+        "rank": 3,
+        "section": "Facts",
+        "bytes": 359,
+        "latest": "2026-12-27"
+      },
+      {
+        "rank": 4,
+        "section": "Detail Files",
+        "bytes": 355,
+        "latest": "2026-12-27"
+      },
+      {
+        "rank": 5,
+        "section": "Facts",
+        "bytes": 342,
+        "latest": "2026-12-27"
+      },
+      {
+        "rank": 6,
+        "section": "Facts",
+        "bytes": 316,
+        "latest": "2026-12-27"
+      },
+      {
+        "rank": 7,
+        "section": "Facts",
+        "bytes": 310,
+        "latest": "2026-12-27"
+      },
+      {
+        "rank": 8,
+        "section": "Detail Files",
+        "bytes": 181,
+        "latest": "2026-12-27"
+      },
+      {
+        "rank": 9,
+        "section": "Detail Files",
+        "bytes": 265,
+        "latest": "2027-01-02"
+      },
+      {
+        "rank": 10,
+        "section": "Detail Files",
+        "bytes": 183,
+        "latest": "2027-01-25"
+      },
+      {
+        "rank": 11,
+        "section": "Facts",
+        "bytes": 180,
+        "latest": null
+      },
+      {
+        "rank": 12,
+        "section": "Facts",
+        "bytes": 143,
+        "latest": null
+      },
+      {
+        "rank": 13,
+        "section": "Facts",
+        "bytes": 125,
+        "latest": null
+      },
+      {
+        "rank": 14,
+        "section": "Facts",
+        "bytes": 104,
+        "latest": null
+      }
+    ]
   },
-  "candidate_bytes": 0,
-  "dead_refs": 0,
+  "candidate_bytes": 3674,
+  "dead_refs": 1,
   "orphans": 0,
-  "updated": "2026-12-27T19:43:27+09:00"
+  "updated": "2027-01-02T22:31:30+09:00"
 }
